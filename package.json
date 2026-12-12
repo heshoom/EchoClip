@@ -4,6 +4,7 @@
   "version": "1.0.0",
   "description": "Instant replay for audio: save the last few seconds of what you hear.",
   "author": "EchoClip",
+  "license": "MIT",
   "private": true,
   "main": "src/main/main.js",
   "scripts": {

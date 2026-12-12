@@ -16,13 +16,17 @@ EchoClip keeps the last few minutes of what your PC is playing in memory. Press 
 - **Captions.** Turn the speech in a clip into captions with a Whisper model that runs on your PC. Follow along during playback, click a line to jump to it, and export as SRT, WebVTT or plain text.
 - **Library.** Rename, export, delete (to the Recycle Bin) or reveal clips in File Explorer.
 
-## Getting started
+## Download
 
-There are no prebuilt downloads yet, so EchoClip has to be run or built from source.
+Get the installer from the [latest release](https://github.com/heshoom/EchoClip/releases/latest) and run it. It is for 64-bit Windows and was developed and tested on Windows 11.
+
+The installer is not code-signed, so Windows SmartScreen will warn about it the first time. Choose **More info**, then **Run anyway**.
+
+## Run from source
 
 **You need**
 
-- Windows. EchoClip was developed and tested on Windows 11.
+- Windows.
 - [Node.js](https://nodejs.org) 20 LTS.
 
 > **Newer Node versions:** Electron 39's installer does not work on Node 26. It stops partway through without an error, and `npm start` then fails with "Electron failed to install correctly". Node 20 is the version this project was set up with; versions in between are untested.
@@ -42,7 +46,7 @@ npm start
 npm run dist
 ```
 
-This writes `dist\EchoClip Setup 1.0.0.exe` (about 150 MB) and an unpacked copy in `dist\win-unpacked`. The installer is not code-signed, so Windows SmartScreen will warn about it the first time it is run.
+This writes `dist\EchoClip Setup 1.0.0.exe` (about 150 MB) and an unpacked copy in `dist\win-unpacked`.
 
 ## Using EchoClip
 
@@ -164,3 +168,9 @@ Before running it, know that it:
 - briefly switches on the first input device that doesn't look like a Bluetooth headset,
 - sends `Ctrl+Alt+Shift+F11` to the system,
 - downloads the "Fast" speech model into the temp folder if an installed EchoClip hasn't already downloaded it.
+
+## License
+
+EchoClip is released under the [MIT License](LICENSE).
+
+The installer also contains software under other licenses. Most notably it bundles [FFmpeg](https://ffmpeg.org) as a separate program, a static build from [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) licensed under the GPL v3; its license and source reference are installed alongside it. Electron and ONNX Runtime are MIT licensed, and Transformers.js is Apache 2.0. The Whisper speech models are downloaded from Hugging Face under their own terms.
