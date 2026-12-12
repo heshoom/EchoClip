@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self'; media-src 'self' file:; img-src 'self' data:"
+    />
+    <title>EchoClip</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <header class="titlebar">
+      <div class="brand">
+        <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
+          <defs>
+            <linearGradient id="logo-fill" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0" stop-color="#ff6b4a" />
+              <stop offset="1" stop-color="#ffb23f" />
+            </linearGradient>
+          </defs>
+          <rect width="32" height="32" rx="8" fill="url(#logo-fill)" />
+          <g fill="#17110d">
+            <rect x="5.5" y="13" width="3" height="6" rx="1.5" />
+            <rect x="10" y="10" width="3" height="12" rx="1.5" />
+            <rect x="14.5" y="6.5" width="3" height="19" rx="1.5" />
+            <rect x="19" y="10" width="3" height="12" rx="1.5" />
+            <rect x="23.5" y="13" width="3" height="6" rx="1.5" />
+          </g>
+        </svg>
+        <span class="brand-name">EchoClip</span>
+      </div>
+      <button id="btn-settings" class="icon-btn" title="Settings" aria-label="Settings">
+        <span data-icon="sliders"></span>
+      </button>
+    </header>
+
+    <main class="content">
+      <section class="hero">
+        <div class="hero-head">
+          <div class="status" id="status" data-state="starting">
+            <span class="status-dot"></span>
+            <span class="status-label" id="status-label">Starting</span>
+            <div class="sources-anchor">
+              <button id="sources-btn" class="sources-btn" aria-haspopup="true" aria-expanded="false" title="Choose what to record">
+                <span class="sources-btn-text" id="status-detail"></span>
+                <span data-icon="chevron"></span>
+              </button>
+              <div class="popover" id="sources-popover" hidden></div>
+            </div>
+          </div>
+          <div class="hero-head-right">
+            <span class="buffer" id="buffer-text"></span>
+            <button id="listen-switch" class="switch" role="switch" aria-checked="true" aria-label="Listening" title="Pause or resume listening"></button>
+          </div>
+        </div>
+
+        <canvas id="live-canvas" class="live-canvas"></canvas>
+
+        <div class="banner" id="capture-banner" hidden>
+          <span class="banner-icon" data-icon="alert"></span>
+          <span id="capture-banner-text"></span>
+          <button id="capture-retry" class="text-btn">Try again</button>
+        </div>
+
+        <div class="hero-foot">
+          <div class="length">
+            <span class="field-label">Clip length</span>
+            <div class="length-row">
+              <div class="chips" id="length-chips"></div>
+              <label class="seconds">
+                <input id="clip-seconds" type="number" min="1" step="1" inputmode="numeric" aria-label="Clip length in seconds" />
+                <span>sec</span>
+              </label>
+            </div>
+          </div>
+          <button id="btn-clip" class="clip-btn">
+            <span class="clip-btn-icon" data-icon="scissors"></span>
+            <span class="clip-btn-text">
+              <span class="clip-btn-label" id="clip-btn-label">Clip</span>
+              <span class="clip-btn-hint" id="clip-btn-hint"></span>
+            </span>
+          </button>
+        </div>
+      </section>
+
+      <section class="library">
+        <div class="library-head">
+          <h2>Clips <span class="count" id="clip-count">0</span></h2>
+          <button id="btn-open-folder" class="ghost-btn">
+            <span data-icon="folder"></span>Open folder
+          </button>
+        </div>
+        <div class="clip-list" id="clip-list"></div>
+        <div class="empty" id="empty" hidden>
+          <span class="empty-icon" data-icon="wave"></span>
+          <h3>No clips yet</h3>
+          <p id="empty-text"></p>
+        </div>
+      </section>
+    </main>
+
+    <footer class="player" id="player">
+      <button id="player-toggle" class="play-btn" aria-label="Play" disabled>
+        <span data-icon="play"></span>
+      </button>
+      <div class="player-info">
+        <div class="player-title" id="player-title">Nothing playing</div>
+        <div class="player-sub" id="player-sub">Pick a clip to listen</div>
+      </div>
+      <div class="player-wave-wrap">
+        <span class="time" id="player-current">0:00</span>
+        <canvas id="player-wave" class="player-wave"></canvas>
+        <span class="time" id="player-duration">0:00</span>
+      </div>
+      <button id="player-cc" class="icon-btn cc-btn" aria-pressed="false" aria-label="Captions" disabled>
+        <span data-icon="captions"></span>
+      </button>
+      <div class="volume">
+        <span data-icon="volume"></span>
+        <input id="volume" type="range" min="0" max="1" step="0.01" aria-label="Playback volume" />
+      </div>
+    </footer>
+
+    <div class="scrim" id="scrim" hidden></div>
+
+    <aside class="drawer" id="drawer" aria-hidden="true">
+      <div class="drawer-head">
+        <h2>Settings</h2>
+        <button class="icon-btn" id="drawer-close" aria-label="Close settings">
+          <span data-icon="close"></span>
+        </button>
+      </div>
+      <div class="drawer-body">
+        <section class="group">
+          <h3>Clipping</h3>
+          <div class="row">
+            <div class="row-text">
+              <span class="row-title">Shortcut</span>
+              <span class="row-sub" id="hotkey-sub"></span>
+            </div>
+            <button class="hotkey" id="set-hotkey" title="Click, then press a new shortcut"></button>
+          </div>
+          <div class="row">
+            <div class="row-text">
+              <span class="row-title">Keep in memory</span>
+              <span class="row-sub" id="buffer-sub"></span>
+            </div>
+            <select id="set-buffer" aria-label="How much audio to keep in memory"></select>
+          </div>
+        </section>
+
+        <section class="group">
+          <h3>Saving</h3>
+          <div class="row">
+            <div class="row-text">
+              <span class="row-title">Format</span>
+              <span class="row-sub" id="format-sub"></span>
+            </div>
+            <select id="set-format" aria-label="Clip format"></select>
+          </div>
+          <div class="row" id="row-bitrate">
+            <div class="row-text">
+              <span class="row-title">Quality</span>
+              <span class="row-sub">Higher is clearer and larger</span>
+            </div>
+            <select id="set-bitrate" aria-label="Clip quality"></select>
+          </div>
+          <div class="row">
+            <div class="row-text">
+              <span class="row-title">Clips folder</span>
+              <span class="row-sub path" id="clips-dir"></span>
+            </div>
+            <button class="ghost-btn" id="set-dir">Change</button>
+          </div>
+        </section>
+
+        <section class="group">
+          <h3>Captions</h3>
+          <div class="row">
+            <div class="row-text">
+              <span class="row-title">Speech model</span>
+              <span class="row-sub">Runs on this PC. Nothing is uploaded.</span>
+            </div>
+            <select id="set-caption-model" aria-label="Speech model"></select>
+          </div>
+          <div class="row">
+            <div class="row-text">
+              <span class="row-title">Spoken language</span>
+              <span class="row-sub">Pick one if detection gets it wrong</span>
+            </div>
+            <select id="set-caption-language" aria-label="Spoken language"></select>
+          </div>
+        </section>
+
+        <section class="group">
+          <h3>App</h3>
+          <div class="row">
+            <div class="row-text">
+              <span class="row-title">Keep running when closed</span>
+              <span class="row-sub">Stays in the system tray so the shortcut keeps working</span>
+            </div>
+            <button class="switch" id="set-tray" role="switch" aria-label="Keep running when closed"></button>
+          </div>
+          <div class="row">
+            <div class="row-text">
+              <span class="row-title">Start with Windows</span>
+              <span class="row-sub" id="login-sub"></span>
+            </div>
+            <button class="switch" id="set-login" role="switch" aria-label="Start with Windows"></button>
+          </div>
+        </section>
+
+        <p class="version" id="version"></p>
+      </div>
+    </aside>
+
+    <aside class="drawer side-panel" id="captions-drawer" aria-hidden="true">
+      <div class="drawer-head">
+        <div class="drawer-title">
+          <h2>Captions</h2>
+          <p class="modal-sub" id="captions-name"></p>
+        </div>
+        <button class="icon-btn" id="captions-close" aria-label="Close captions">
+          <span data-icon="close"></span>
+        </button>
+      </div>
+      <div class="captions-body" id="captions-body"></div>
+    </aside>
+
+    <div class="modal" id="trim-modal" hidden>
+      <div class="modal-card wide" role="dialog" aria-modal="true" aria-labelledby="trim-title">
+        <h2 id="trim-title">Trim clip</h2>
+        <p class="modal-sub" id="trim-name"></p>
+        <div class="trim-stage" id="trim-stage">
+          <canvas id="trim-wave" class="trim-wave"></canvas>
+          <div class="trim-shade is-left" id="trim-shade-left"></div>
+          <div class="trim-shade is-right" id="trim-shade-right"></div>
+          <div class="trim-region" id="trim-region"></div>
+          <div class="trim-playhead" id="trim-playhead" hidden></div>
+          <div class="trim-handle" id="trim-start" role="slider" tabindex="0" aria-label="Start of the clip"></div>
+          <div class="trim-handle" id="trim-end" role="slider" tabindex="0" aria-label="End of the clip"></div>
+        </div>
+        <div class="trim-readout">
+          <button id="trim-play" class="row-play" aria-label="Play selection"></button>
+          <div class="trim-stat">
+            <span class="field-label">Start</span>
+            <span class="trim-value" id="trim-start-time"></span>
+          </div>
+          <div class="trim-stat">
+            <span class="field-label">End</span>
+            <span class="trim-value" id="trim-end-time"></span>
+          </div>
+          <div class="trim-stat">
+            <span class="field-label">New length</span>
+            <span class="trim-value is-strong" id="trim-length"></span>
+          </div>
+        </div>
+        <p class="fine-print">Drag the handles, or focus one and use the arrow keys. Click inside the selection to hear it from that point.</p>
+        <div class="modal-actions">
+          <button class="ghost-btn" id="trim-cancel">Cancel</button>
+          <button class="ghost-btn" id="trim-replace">Replace original</button>
+          <button class="primary-btn" id="trim-copy">Save as new clip</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="modal" id="export-modal" hidden>
+      <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="export-title">
+        <h2 id="export-title">Export clip</h2>
+        <p class="modal-sub" id="export-name"></p>
+        <div class="format-grid" id="export-formats"></div>
+        <div class="row" id="export-bitrate-row">
+          <span class="row-title">Quality</span>
+          <select id="export-bitrate" aria-label="Export quality"></select>
+        </div>
+        <p class="note" id="export-note" hidden></p>
+        <div class="modal-actions">
+          <button class="ghost-btn" id="export-cancel">Cancel</button>
+          <button class="primary-btn" id="export-confirm">Export</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="float-stack">
+      <div class="toasts" id="toasts" aria-live="polite"></div>
+      <div class="caption-overlay" id="caption-overlay" hidden></div>
+    </div>
+    <audio id="audio" preload="auto"></audio>
+    <script type="module" src="js/app.js"></script>
+  </body>
+</html>
