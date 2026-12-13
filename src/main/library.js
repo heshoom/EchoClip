@@ -45,7 +45,10 @@ class Library {
   }
 
   list() {
-    return [...this.clips].sort((a, b) => b.createdAt - a.createdAt).map((c) => this.view(c));
+    // Pinned clips stay at the top; within each group, newest first.
+    return [...this.clips]
+      .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.createdAt - a.createdAt)
+      .map((c) => this.view(c));
   }
 
   get(id) {
@@ -114,6 +117,11 @@ class Library {
     this.clips = this.clips.filter((c) => c.id !== id);
     this.save();
   }
+
+  /** Pins or unpins a clip. Pinned clips sort to the top of the list. */
+  setPinned(id, pinned) {
+    return this.update(id, { pinned: Boolean(pinned) });
+  }
 }
 
-module.exports = { Library };
+module.exports = { Library, sanitizeName };

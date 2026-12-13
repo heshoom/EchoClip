@@ -9,6 +9,14 @@ const { CAPTION_MODELS, CAPTION_LANGUAGES } = require('./captions');
 /** How much audio can be kept in memory, in minutes. */
 const BUFFER_MINUTES = [1, 2, 5, 10, 15];
 
+/** Optional extra clip shortcuts and what each one does. */
+const EXTRA_HOTKEYS = [
+  { key: 'hotkey15', seconds: 15, label: 'Clip last 15 seconds' },
+  { key: 'hotkey30', seconds: 30, label: 'Clip last 30 seconds' },
+  { key: 'hotkey60', seconds: 60, label: 'Clip last 60 seconds' },
+  { key: 'hotkeyTrim', seconds: null, trim: true, label: 'Clip, then open trim' },
+];
+
 const BOOLEAN_KEYS = [
   'captureSystem',
   'listening',
@@ -16,6 +24,10 @@ const BOOLEAN_KEYS = [
   'launchAtLogin',
   'trayHintShown',
   'showCaptions',
+  'excludeOwnPlayback',
+  'showOverlay',
+  'autoNameFromCaptions',
+  'checkForUpdates',
 ];
 
 const MAX_INPUTS = 16;
@@ -32,23 +44,34 @@ function defaults() {
     clipsDir: path.join(app.getPath('music'), 'EchoClip'),
     exportDir: app.getPath('downloads'),
     hotkey: 'Ctrl+Shift+F8',
+    hotkey15: '',
+    hotkey30: '',
+    hotkey60: '',
+    hotkeyTrim: '',
     captureSystem: true,
     systemGain: 1,
+    // When on, system audio is captured with Windows process loopback that
+    // leaves EchoClip itself out, so playing a clip is not recorded again.
+    excludeOwnPlayback: true,
     // Input devices (microphones, line-in, virtual cables...) mixed into the
     // recording: [{ id, label, gain }]. The label is kept so a device can
     // still be shown by name while it is unplugged.
     inputs: [],
-    // Specific apps and games to record: [{ exe, name, gain }]. Windows can
-    // capture just that program's audio, even while other things are playing.
+    // Specific apps and games to record: [{ exe, name, gain }].
     apps: [],
     listening: true,
     closeToTray: true,
     launchAtLogin: false,
     trayHintShown: false,
+    showOverlay: false,
+    overlayHintShown: false,
     volume: 0.9,
     captionModel: 'base',
     captionLanguage: 'auto',
     showCaptions: true,
+    autoNameFromCaptions: true,
+    checkForUpdates: true,
+    updateDismissed: '',
   };
 }
 
@@ -75,7 +98,6 @@ function sanitizeApps(value) {
   const apps = [];
   for (const item of value) {
     if (!item || typeof item.exe !== 'string') continue;
-    // Only the file name is kept: "C:\\Games\\game.exe" and "game.exe" are the same app.
     const exe = path.basename(item.exe).slice(0, 200);
     if (!exe || !/\.exe$/i.test(exe) || seen.has(exe.toLowerCase())) continue;
     seen.add(exe.toLowerCase());
@@ -87,6 +109,13 @@ function sanitizeApps(value) {
     if (apps.length === MAX_APPS) break;
   }
   return apps;
+}
+
+/** Empty string clears an optional hotkey; otherwise keep a non-empty accelerator. */
+function sanitizeOptionalHotkey(value) {
+  if (value == null) return '';
+  if (typeof value !== 'string') return '';
+  return value.trim();
 }
 
 /** Returns a complete, valid settings object, ignoring anything malformed in `input`. */
@@ -101,12 +130,16 @@ function sanitize(input) {
   if (FORMATS[s.format]) out.format = s.format;
   if (BITRATES.includes(s.bitrate)) out.bitrate = s.bitrate;
 
-  for (const key of ['clipsDir', 'exportDir', 'hotkey']) {
+  for (const key of ['clipsDir', 'exportDir', 'hotkey', 'updateDismissed']) {
     if (typeof s[key] === 'string' && s[key].trim()) out[key] = s[key];
+  }
+  for (const { key } of EXTRA_HOTKEYS) {
+    if (key in s) out[key] = sanitizeOptionalHotkey(s[key]);
   }
   for (const key of BOOLEAN_KEYS) {
     if (typeof s[key] === 'boolean') out[key] = s[key];
   }
+  if (typeof s.overlayHintShown === 'boolean') out.overlayHintShown = s.overlayHintShown;
   if (Number.isFinite(s.systemGain)) out.systemGain = clamp(s.systemGain, 0, 1.5);
   if (Number.isFinite(s.volume)) out.volume = clamp(s.volume, 0, 1);
   out.inputs = sanitizeInputs(s.inputs);
@@ -114,6 +147,15 @@ function sanitize(input) {
 
   if (CAPTION_MODELS[s.captionModel]) out.captionModel = s.captionModel;
   if (CAPTION_LANGUAGES.some((l) => l.id === s.captionLanguage)) out.captionLanguage = s.captionLanguage;
+
+  // Extra hotkeys must not collide with the main one or each other.
+  const used = new Set([out.hotkey.toLowerCase()]);
+  for (const { key } of EXTRA_HOTKEYS) {
+    const value = out[key];
+    if (!value) continue;
+    if (used.has(value.toLowerCase())) out[key] = '';
+    else used.add(value.toLowerCase());
+  }
   return out;
 }
 
@@ -147,4 +189,4 @@ class Settings {
   }
 }
 
-module.exports = { Settings, BUFFER_MINUTES };
+module.exports = { Settings, BUFFER_MINUTES, EXTRA_HOTKEYS };

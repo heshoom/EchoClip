@@ -45,6 +45,9 @@ export function initCaptions(ctx) {
       const updated = await ctx.echo.transcribeClip(id);
       jobs.delete(id);
       ctx.replaceClip(updated);
+      if (updated.renamedFromCaptions) {
+        ctx.toast(`Renamed to “${updated.name}” from captions`);
+      }
       if (openId !== id) {
         ctx.toast(hasCaptions(updated) ? `Captions are ready for ${updated.name}` : `No speech was found in ${updated.name}`, {
           action: { label: 'Show', run: () => open(id) },

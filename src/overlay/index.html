@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self'"
+    />
+    <title>EchoClip</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div class="card" id="card">
+      <button class="drag" title="Drag" aria-label="Drag the overlay"></button>
+      <div class="status">
+        <span class="dot" id="dot"></span>
+        <div class="text">
+          <div class="label" id="label">Listening</div>
+          <div class="sub" id="sub"></div>
+        </div>
+      </div>
+      <button class="clip" id="clip" title="Save a clip">Clip</button>
+      <button class="icon" id="open" title="Open EchoClip" aria-label="Open EchoClip">↗</button>
+      <button class="icon" id="close" title="Hide overlay" aria-label="Hide overlay">×</button>
+    </div>
+    <script src="overlay.js"></script>
+  </body>
+</html>

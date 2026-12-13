@@ -96,13 +96,32 @@ export function initSources(ctx) {
     const s = ctx.state.settings;
     const engine = ctx.engine;
 
-    const systemError = s.captureSystem && s.listening ? engine.system.error : null;
+    const systemExclude = s.captureSystem && s.excludeOwnPlayback;
+    const systemStatus = engine.apps.get('__system__');
+    let systemNote = s.excludeOwnPlayback
+      ? 'Everything you hear, except EchoClip'
+      : 'Everything you hear on this PC';
+    let systemWarning = false;
+    if (s.captureSystem && s.listening) {
+      if (!s.excludeOwnPlayback && engine.system.error) {
+        systemNote = engine.system.error;
+        systemWarning = true;
+      } else if (systemExclude && systemStatus) {
+        if (systemStatus.state === 'waiting') systemNote = 'Starting system capture…';
+        else if (systemStatus.state === 'error') {
+          systemNote = systemStatus.message || "Couldn't record system audio.";
+          systemWarning = true;
+        } else if (systemStatus.state === 'capturing') {
+          systemNote = 'Everything you hear, except EchoClip';
+        }
+      }
+    }
     const system = {
       kind: 'system',
       icon: icons.volume,
       title: 'System audio',
-      note: systemError || 'Everything you hear on this PC',
-      warning: Boolean(systemError),
+      note: systemNote,
+      warning: systemWarning,
       on: s.captureSystem,
       level: s.systemGain,
       onToggle: () => ctx.updateSettings({ captureSystem: !s.captureSystem }),
@@ -183,7 +202,7 @@ export function initSources(ctx) {
     // Level changes alone don't rebuild the list: that would replace the
     // slider the user is in the middle of dragging.
     const signature = JSON.stringify({
-      system: [system.title, system.note, system.warning, system.on],
+      system: [system.title, system.note, system.warning, system.on, s.excludeOwnPlayback],
       apps: appRows.map((x) => [x.title, x.note, x.warning, x.on]),
       inputs: inputRows.map((x) => [x.title, x.note, x.warning, x.on]),
       both: s.captureSystem && s.apps.length > 0,

@@ -13,8 +13,12 @@ EchoClip keeps the last few minutes of what your PC is playing in memory. Press 
 - **Six formats.** Save and export as MP3, WAV, FLAC, OGG, Opus or M4A, at 96 to 320 kbps for the compressed ones.
 - **Playback.** A built-in player with a waveform you can click to seek.
 - **Trim.** Cut a clip down with two handles over its waveform, then save the result as a new clip or replace the original.
-- **Captions.** Turn the speech in a clip into captions with a Whisper model that runs on your PC. Follow along during playback, click a line to jump to it, and export as SRT, WebVTT or plain text.
-- **Library.** Rename, export, delete (to the Recycle Bin) or reveal clips in File Explorer.
+- **Captions.** Turn the speech in a clip into captions with a Whisper model that runs on your PC. Follow along during playback, click a line to jump to it, and export as SRT, WebVTT or plain text. After transcription, EchoClip can rename the clip from the first caption line.
+- **Library.** Search and filter by date, format or captions; pin favorites to the top; rename, export, delete (to the Recycle Bin) or reveal clips in File Explorer.
+- **Exclude EchoClip from system audio.** Process-loopback capture can skip EchoClip's own playback so the player is not recorded again.
+- **Gaming overlay.** A small always-on-top Clip widget so you do not have to Alt-Tab to the full window.
+- **Extra shortcuts.** Optional hotkeys for last 15 / 30 / 60 seconds, or clip then open trim.
+- **Update checker.** Optionally looks for a newer GitHub release when EchoClip starts.
 
 ## Download
 
@@ -66,6 +70,8 @@ Switch on system audio, specific apps and games, any number of input devices, or
 
 Apps and games appear in the list once they have audio open. EchoClip records just that program (and anything it starts, like a game launched from Steam). System audio already includes every app, so turn it off if you only want the ones you pick.
 
+With **Exclude EchoClip playback** on (the default), system audio uses Windows process loopback that leaves EchoClip out, so playing a clip is not recorded again. Turn it off only if you need Chromium's classic loopback instead.
+
 ### Trimming
 
 The scissors button on a clip opens the trim dialog.
@@ -90,6 +96,7 @@ Settings has two speech models, "Fast" (about 76 MB) and "More accurate" (about 
 | Shortcut | What it does |
 | --- | --- |
 | `Ctrl+Shift+F8` | Save a clip, from anywhere. Can be changed in Settings. |
+| Optional extras | Last 15 / 30 / 60 seconds, or clip then open trim — assign in Settings |
 | `Space` | Play or pause the current clip, or the selection in the trim dialog |
 | `Esc` | Close the open dialog, menu or panel |
 | Double-click a clip name | Rename it |
@@ -99,14 +106,19 @@ Settings has two speech models, "Fast" (about 76 MB) and "More accurate" (about 
 | Setting | Default | Notes |
 | --- | --- | --- |
 | Shortcut | `Ctrl+Shift+F8` | Must include `Ctrl`, `Alt` or `Win`, or be a function key |
+| Extra shortcuts | Off | Optional presets and clip-then-trim |
 | Keep in memory | 5 minutes | 1, 2, 5, 10 or 15 minutes. This is the longest clip that can be saved. |
+| Exclude EchoClip playback | On | System audio skips this app |
+| Gaming overlay | Off | Always-on-top Clip widget |
 | Format | MP3 | The format new clips are saved in |
 | Quality | 192 kbps | For MP3, OGG, Opus and M4A |
 | Clips folder | `Music\EchoClip` | |
 | Speech model | Fast | |
 | Spoken language | Detect automatically | |
+| Name clips from captions | On | Uses the first caption line when the name is still the default timestamp |
 | Keep running when closed | On | Stay in the tray so the shortcut keeps working |
 | Start with Windows | Off | Only available in the installed app |
+| Check for updates | On | Looks for a newer GitHub release on startup |
 
 ## Where things are kept
 
@@ -120,14 +132,14 @@ Settings has two speech models, "Fast" (about 76 MB) and "More accurate" (about 
 
 - **Windows only.**
 - **Apps have to be playing.** An app only shows up in the sources menu while it has an audio session open. Background processes that aren't making sound won't appear.
-- **EchoClip hears itself.** With system audio on, playing a clip inside EchoClip is recorded like any other sound.
+- **Exclude-self needs the audio helper.** Leaving EchoClip out of system audio uses the same native helper as per-app capture (Windows 10 2004 or later).
 - **Trimming a compressed clip re-encodes it**, which costs a little quality. WAV and FLAC clips are unaffected.
 - **Captions belong to the audio they were made from.** Replacing a clip with a trimmed version clears its captions, and a trimmed copy starts without any.
 - **Captions depend on the audio.** Music, crosstalk and noisy recordings will produce worse results than clear speech.
 
 ## How it works
 
-- **Capture.** System audio comes from Windows loopback capture through Electron's `getDisplayMedia`; input devices come from `getUserMedia`; individual apps use Windows process loopback through a small helper (`native/EchoClipAudio.cs`). Everything is mixed in a Web Audio graph that feeds an `AudioWorklet` holding a ring buffer of 16-bit stereo samples.
+- **Capture.** By default, system audio uses Windows process loopback that excludes EchoClip (`capture-exclude` in the helper). Turn that off to use Chromium's `getDisplayMedia` loopback instead. Input devices come from `getUserMedia`; individual apps use process loopback include mode. Everything is mixed in a Web Audio graph that feeds an `AudioWorklet` holding a ring buffer of 16-bit stereo samples.
 - **Saving.** A clip is a snapshot of the end of that buffer, streamed to a bundled FFmpeg ([ffmpeg-static](https://github.com/eugeneware/ffmpeg-static)) that encodes it. Export and trim use the same FFmpeg.
 - **Captions.** [Transformers.js](https://github.com/huggingface/transformers.js) runs the `onnx-community/whisper-base` or `whisper-small` model on the CPU in a separate Electron utility process, so transcription never interrupts recording. The process shuts down after two idle minutes to free memory.
 
@@ -140,7 +152,9 @@ src/
     preload.js          the API exposed to the window
     settings.js         settings file
     library.js          clip list
-    apps.js             per-app capture helper process
+    apps.js             per-app and exclude-self system capture
+    overlay.js          gaming overlay window
+    updates.js          GitHub release checker
     encoder.js          FFmpeg: encode, convert, trim, analyze
     captions.js         caption models, languages and export formats
     transcriber.js      queue for caption jobs
@@ -149,8 +163,9 @@ src/
     index.html, styles.css
     recorder-worklet.js ring buffer
     js/                 app, capture, sources, trim, captions, waveform, icons, util
+  overlay/              always-on-top Clip widget
 native/
-  EchoClipAudio.cs      records one app's audio (built into native/bin/)
+  EchoClipAudio.cs      per-app and exclude-self capture (built into native/bin/)
 scripts/
   build-helper.js       builds the audio helper with the Windows C# compiler
   make-icons.js         regenerates the icons in assets/

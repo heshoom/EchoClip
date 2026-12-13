@@ -289,11 +289,43 @@ async function run() {
   await waitFor('row removal', async () => (await rowCount()) === rowsBeforeDelete - 1);
   check('delete sends the file to the Recycle Bin and removes the row', trashed.length === 1 && library().length === FORMATS.length - 1);
 
+  // --- pin / library search
+  const pinTarget = library().find((c) => c.format === 'mp3');
+  await js(`rowById('${pinTarget.id}').querySelector('[data-action=pin]').click()`);
+  await waitFor('pin to stick', () => entry(pinTarget.id).pinned === true);
+  check(
+    'pinning puts a clip first in the library',
+    entry(pinTarget.id).pinned && (await js(`document.querySelector('#clip-list .clip').dataset.id === '${pinTarget.id}'`))
+  );
+  await js(`document.querySelector('#filter-format').value = 'flac'; document.querySelector('#filter-format').dispatchEvent(new Event('change'))`);
+  await waitFor('format filter', () => js(`document.querySelectorAll('#clip-list .clip').length === 1`));
+  check('library can filter by format', await js(`document.querySelector('#clip-list .badge').textContent === 'FLAC'`));
+  await js(`document.querySelector('#filter-format').value = 'all'; document.querySelector('#filter-format').dispatchEvent(new Event('change'))`);
+  await waitFor('format filter cleared', async () => (await rowCount()) === everything().length);
+
   // --- settings drawer
   await js(`document.querySelector('#btn-settings').click()`);
   await shot('4-settings');
   const captionOptions = await js(`[document.querySelector('#set-caption-model').options.length, document.querySelector('#set-caption-language').options.length]`);
   check('caption settings offer models and languages', captionOptions[0] === 2 && captionOptions[1] >= 10, `${captionOptions[0]} models, ${captionOptions[1]} languages`);
+  const featureSwitches = await js(`({
+    exclude: document.querySelector('#set-exclude-own').getAttribute('aria-checked'),
+    overlay: document.querySelector('#set-overlay').getAttribute('aria-checked'),
+    autoName: document.querySelector('#set-auto-name').getAttribute('aria-checked'),
+    updates: document.querySelector('#set-updates').getAttribute('aria-checked'),
+    extras: document.querySelectorAll('#extra-hotkeys .row').length,
+  })`);
+  check(
+    'new settings for exclude-self, overlay, auto-name, updates and extra hotkeys are present',
+    featureSwitches.exclude === 'true' &&
+      featureSwitches.overlay === 'false' &&
+      featureSwitches.autoName === 'true' &&
+      featureSwitches.updates === 'true' &&
+      featureSwitches.extras === 4,
+    JSON.stringify(featureSwitches)
+  );
+  const { compareVersions } = require('../src/main/updates');
+  check('update checker compares versions', compareVersions('1.2.0', '1.1.0') > 0 && compareVersions('v1.0.0', '1.0.0') === 0);
   await js(`document.querySelector('#drawer-close').click()`);
 
   await testSources();
@@ -464,6 +496,14 @@ async function run() {
       `${((Date.now() - started) / 1000).toFixed(1)}s, ${captions.language}, ${captions.segments.length} lines: ${text}`
     );
     check('the clip row shows it has captions', await js(`rowById('${SAMPLE_ID}').querySelector('[data-action=captions]').classList.contains('has-captions')`));
+
+    await js(`document.querySelector('#filter-captions').value = 'yes'; document.querySelector('#filter-captions').dispatchEvent(new Event('change'))`);
+    await waitFor('captions filter', () => js(`[...document.querySelectorAll('#clip-list .clip')].every((row) => row.querySelector('[data-action=captions].has-captions'))`));
+    await js(`document.querySelector('#library-search').value = 'quick brown'; document.querySelector('#library-search').dispatchEvent(new Event('input'))`);
+    await waitFor('caption text search', () => js(`document.querySelectorAll('#clip-list .clip').length === 1 && rowById('${SAMPLE_ID}')`));
+    check('library search finds caption text', true);
+    await js(`document.querySelector('#library-search').value = ''; document.querySelector('#library-search').dispatchEvent(new Event('input'))`);
+    await js(`document.querySelector('#filter-captions').value = 'all'; document.querySelector('#filter-captions').dispatchEvent(new Event('change'))`);
 
     // Clicking a line plays from there, and the caption follows playback.
     const last = captions.segments.length - 1;

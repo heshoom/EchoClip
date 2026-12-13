@@ -19,10 +19,12 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
-const { Settings, BUFFER_MINUTES } = require('./settings');
-const { Library } = require('./library');
+const { Settings, BUFFER_MINUTES, EXTRA_HOTKEYS } = require('./settings');
+const { Library, sanitizeName } = require('./library');
 const { Transcriber } = require('./transcriber');
 const { AppsCapture, listApps } = require('./apps');
+const { Overlay } = require('./overlay');
+const { checkForUpdate } = require('./updates');
 const { CAPTION_MODELS, CAPTION_LANGUAGES, formatCaptions } = require('./captions');
 const encoder = require('./encoder');
 
@@ -37,8 +39,10 @@ let settings = null;
 let library = null;
 let transcriber = null;
 let appsCapture = null;
+let overlay = null;
 let quitting = false;
-let hotkeyRegistered = false;
+/** Which of the registered shortcuts actually bound: { hotkey: true, hotkey15: false, ... } */
+let hotkeysBound = {};
 
 /** Clips that are currently being encoded, keyed by clip id. */
 const encodes = new Map();
@@ -70,13 +74,18 @@ function start() {
     },
     onStatus: (status) => sendToRenderer('apps:status', status),
   });
+  overlay = new Overlay({
+    onClip: () => triggerClip({}),
+    onOpen: showWindow,
+  });
 
   configureSession();
   registerIpc();
   createWindow();
   createTray();
-  registerHotkey(settings.get().hotkey);
+  registerAllHotkeys();
   applyLoginItem();
+  if (settings.get().showOverlay) overlay.show();
 }
 
 function configureSession() {
@@ -158,12 +167,27 @@ function sendToRenderer(channel, payload) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
 }
 
-function broadcastSettings() {
-  sendToRenderer('settings:changed', { settings: settings.get(), hotkeyRegistered });
+function hotkeyStatus() {
+  return {
+    hotkeyRegistered: Boolean(hotkeysBound.hotkey),
+    hotkeysBound: { ...hotkeysBound },
+  };
 }
 
-function triggerClip() {
-  sendToRenderer('clip:trigger');
+function broadcastSettings() {
+  sendToRenderer('settings:changed', { settings: settings.get(), ...hotkeyStatus() });
+}
+
+/** Asks the renderer to save a clip. options may include seconds or openTrim. */
+function triggerClip(options = {}) {
+  sendToRenderer('clip:trigger', options);
+  showWindowQuietly();
+}
+
+function showWindowQuietly() {
+  // The overlay can clip without stealing focus from a game; the main window
+  // still needs to be alive to encode. Don't force it to the front.
+  if (win && !win.isDestroyed() && !win.isVisible()) win.showInactive();
 }
 
 function notify(title, body) {
@@ -202,9 +226,18 @@ function refreshTray() {
       {
         label: `Clip last ${formatLength(s.clipSeconds)}`,
         enabled: s.listening,
-        accelerator: hotkeyRegistered ? s.hotkey : undefined,
+        accelerator: hotkeysBound.hotkey ? s.hotkey : undefined,
         registerAccelerator: false,
-        click: triggerClip,
+        click: () => triggerClip({}),
+      },
+      {
+        label: s.showOverlay ? 'Hide overlay' : 'Show overlay',
+        click: () => {
+          const next = settings.update({ showOverlay: !s.showOverlay });
+          overlay.setVisible(next.showOverlay);
+          refreshTray();
+          broadcastSettings();
+        },
       },
       {
         label: s.listening ? 'Pause listening' : 'Resume listening',
@@ -227,18 +260,31 @@ function refreshTray() {
   );
 }
 
-// ---------------------------------------------------------------- hotkey
+// ---------------------------------------------------------------- hotkeys
 
-function registerHotkey(accelerator) {
+function registerAllHotkeys() {
   globalShortcut.unregisterAll();
-  hotkeyRegistered = false;
-  if (!accelerator) return false;
-  try {
-    hotkeyRegistered = globalShortcut.register(accelerator, triggerClip);
-  } catch {
-    hotkeyRegistered = false;
+  hotkeysBound = {};
+  const s = settings.get();
+
+  const bind = (id, accelerator, action) => {
+    hotkeysBound[id] = false;
+    if (!accelerator) return;
+    try {
+      hotkeysBound[id] = globalShortcut.register(accelerator, action);
+    } catch {
+      hotkeysBound[id] = false;
+    }
+  };
+
+  bind('hotkey', s.hotkey, () => triggerClip({}));
+  for (const extra of EXTRA_HOTKEYS) {
+    bind(extra.key, s[extra.key], () => {
+      if (extra.trim) triggerClip({ openTrim: true });
+      else triggerClip({ seconds: extra.seconds });
+    });
   }
-  return hotkeyRegistered;
+  return hotkeysBound.hotkey;
 }
 
 function applyLoginItem() {
@@ -265,10 +311,11 @@ function cleanPeaks(peaks) {
 function registerIpc() {
   ipcMain.handle('app:state', () => ({
     settings: settings.get(),
-    hotkeyRegistered,
+    ...hotkeyStatus(),
     formats: encoder.FORMAT_LIST,
     bitrates: encoder.BITRATES,
     bufferOptions: BUFFER_MINUTES,
+    extraHotkeys: EXTRA_HOTKEYS,
     captionModels: Object.entries(CAPTION_MODELS).map(([id, m]) => ({ id, label: m.label, megabytes: m.megabytes })),
     captionLanguages: CAPTION_LANGUAGES,
     isPackaged: app.isPackaged,
@@ -286,16 +333,29 @@ function registerIpc() {
     let next = settings.update(patch);
     let error = null;
 
-    if (next.hotkey !== before.hotkey && !registerHotkey(next.hotkey)) {
-      error = `Couldn't register ${next.hotkey}. Another app may already be using it.`;
-      next = settings.update({ hotkey: before.hotkey });
-      registerHotkey(before.hotkey);
+    const hotkeyKeys = ['hotkey', ...EXTRA_HOTKEYS.map((h) => h.key)];
+    const hotkeysChanged = hotkeyKeys.some((key) => next[key] !== before[key]);
+    if (hotkeysChanged) {
+      registerAllHotkeys();
+      if (next.hotkey && !hotkeysBound.hotkey) {
+        error = `Couldn't register ${next.hotkey}. Another app may already be using it.`;
+        next = settings.update({ hotkey: before.hotkey });
+        registerAllHotkeys();
+      }
     }
     if (next.launchAtLogin !== before.launchAtLogin) applyLoginItem();
+    if (next.showOverlay !== before.showOverlay) {
+      overlay.setVisible(next.showOverlay);
+      if (next.showOverlay && !next.overlayHintShown) {
+        settings.update({ overlayHintShown: true });
+        next = settings.get();
+        notify('Overlay is on', 'A small Clip button stays on top of other windows. Right-click the tray icon to hide it.');
+      }
+    }
 
     refreshTray();
     broadcastSettings();
-    return { settings: next, hotkeyRegistered, error };
+    return { settings: next, ...hotkeyStatus(), error };
   });
 
   ipcMain.handle('settings:choose-dir', async () => {
@@ -310,13 +370,13 @@ function registerIpc() {
     return result.filePaths[0];
   });
 
-  // While the user is recording a new shortcut, the current one must not fire.
+  // While the user is recording a new shortcut, the current ones must not fire.
   ipcMain.handle('hotkey:suspend', (_event, suspended) => {
     if (suspended) {
       globalShortcut.unregisterAll();
-      hotkeyRegistered = false;
+      hotkeysBound = {};
     } else {
-      registerHotkey(settings.get().hotkey);
+      registerAllHotkeys();
       refreshTray();
       broadcastSettings();
     }
@@ -386,6 +446,8 @@ function registerIpc() {
   ipcMain.handle('library:list', () => library.list());
 
   ipcMain.handle('library:rename', (_event, id, name) => library.rename(id, name));
+
+  ipcMain.handle('library:pin', (_event, id, pinned) => library.setPinned(id, pinned));
 
   ipcMain.handle('library:delete', async (_event, id) => {
     const clip = library.get(id);
@@ -489,7 +551,7 @@ function registerIpc() {
       modelId: CAPTION_MODELS[s.captionModel].repo,
       language: s.captionLanguage,
     }));
-    return library.update(id, {
+    let clip = library.update(id, {
       captions: {
         model: s.captionModel,
         language: result.language,
@@ -497,6 +559,21 @@ function registerIpc() {
         segments: result.segments,
       },
     });
+
+    // Offer a readable name from the first caption line when the clip still
+    // has the default timestamp name.
+    if (s.autoNameFromCaptions && /^Clip \d{4}-\d{2}-\d{2}/.test(clip.name) && result.segments.length) {
+      const suggested = sanitizeName(result.segments[0].text).slice(0, 80);
+      if (suggested) {
+        try {
+          clip = library.rename(id, suggested);
+          clip = { ...clip, renamedFromCaptions: true };
+        } catch {
+          // Name taken or invalid — leave the original and still return captions.
+        }
+      }
+    }
+    return clip;
   });
 
   ipcMain.handle('captions:cancel', (_event, id) => {
@@ -538,16 +615,56 @@ function registerIpc() {
   // PCM into the ring buffer. Listing is on demand when the sources menu opens.
   ipcMain.handle('apps:list', () => listApps());
 
-  ipcMain.handle('apps:apply', (_event, { listening, apps, sampleRate }) => {
+  ipcMain.handle('apps:apply', (_event, { listening, apps, sampleRate, systemExclude }) => {
     appsCapture.apply({
       listening: Boolean(listening),
       apps: Array.isArray(apps) ? apps : [],
       sampleRate: Number(sampleRate) || 48000,
+      systemExclude: Boolean(systemExclude),
     });
     return appsCapture.statuses();
   });
 
   ipcMain.handle('apps:statuses', () => appsCapture.statuses());
+
+  ipcMain.on('overlay:action', (_event, type) => {
+    if (overlay) overlay.handleMessage(type);
+    if (type === 'close') {
+      settings.update({ showOverlay: false });
+      refreshTray();
+      broadcastSettings();
+    }
+  });
+
+  ipcMain.handle('overlay:set-visible', (_event, visible) => {
+    settings.update({ showOverlay: Boolean(visible) });
+    overlay.setVisible(Boolean(visible));
+    refreshTray();
+    broadcastSettings();
+    return settings.get().showOverlay;
+  });
+
+  ipcMain.on('overlay:sync', (_event, state) => {
+    if (overlay) overlay.update(state || {});
+  });
+
+  ipcMain.handle('updates:check', async () => {
+    if (!settings.get().checkForUpdates) return { updateAvailable: false, disabled: true };
+    const result = await checkForUpdate(app.getVersion());
+    if (result.updateAvailable && result.version === settings.get().updateDismissed) {
+      return { ...result, dismissed: true };
+    }
+    return result;
+  });
+
+  ipcMain.handle('updates:dismiss', (_event, version) => {
+    settings.update({ updateDismissed: String(version || '') });
+    broadcastSettings();
+  });
+
+  ipcMain.handle('updates:open', async (_event, url) => {
+    if (typeof url === 'string' && /^https:\/\/github\.com\//i.test(url)) await shell.openExternal(url);
+  });
 
   ipcMain.handle('library:reveal', (_event, id) => {
     shell.showItemInFolder(library.get(id).file);
@@ -572,6 +689,7 @@ app.on('before-quit', () => {
 
 app.on('will-quit', () => {
   globalShortcut.unregisterAll();
+  if (overlay) overlay.destroy();
   if (transcriber) transcriber.stopWorker();
   if (appsCapture) appsCapture.stopAll();
 });

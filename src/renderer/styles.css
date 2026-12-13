@@ -697,6 +697,89 @@ input[type='number']::-webkit-inner-spin-button {
   padding: 0 2px;
 }
 
+.library-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+  height: 36px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--muted);
+}
+
+.search svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+}
+
+.search input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  outline: none;
+}
+
+.filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.filter-row select {
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+}
+
+.clip.is-pinned {
+  background: rgba(255, 178, 63, 0.06);
+}
+
+.clip .pin-btn.is-on {
+  color: #ffb23f;
+}
+
+.update-banner {
+  position: fixed;
+  top: 48px;
+  left: 50%;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: calc(100% - 48px);
+  padding: 10px 12px 10px 16px;
+  border: 1px solid rgba(255, 178, 63, 0.35);
+  border-radius: 12px;
+  background: rgba(28, 22, 14, 0.96);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.4);
+  color: var(--text);
+  font-size: 13px;
+  transform: translateX(-50%);
+}
+
+.update-banner .text-btn {
+  white-space: nowrap;
+}
+
 .library-head h2 {
   display: flex;
   align-items: center;
@@ -1232,6 +1315,11 @@ select.wide {
 .hotkey.is-capturing {
   border-color: var(--accent);
   color: var(--accent-2);
+}
+
+.hotkey .hotkey-empty {
+  color: var(--muted);
+  font-weight: 550;
 }
 
 kbd {

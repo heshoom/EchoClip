@@ -6,6 +6,7 @@ const fs = require('fs');
 const path = require('path');
 
 const LIST_TIMEOUT_MS = 4000;
+const SYSTEM_KEY = '__system__';
 
 /**
  * Where the audio helper lives. In development it sits next to the source;
@@ -71,63 +72,82 @@ function listApps() {
 }
 
 /**
- * Keeps one helper process running for every app the user has asked to record.
- * PCM arrives as { exe, pcm: Buffer } on the `onPcm` callback; status changes
- * as { exe, state, message? } on `onStatus`.
+ * Keeps helper processes running for per-app capture and, optionally, for
+ * system audio that excludes EchoClip's own playback.
+ *
+ * PCM arrives as { exe, pcm: Buffer } on `onPcm` (`exe` is `__system__` for
+ * the exclude-self system stream). Status changes arrive on `onStatus`.
  */
 class AppsCapture {
   constructor({ onPcm, onStatus }) {
     this.onPcm = onPcm;
     this.onStatus = onStatus;
-    /** exe -> { child, state, message, sampleRate } */
+    /** key -> { child, state, message, sampleRate } */
     this.running = new Map();
-    this.wanted = [];
+    this.wantedApps = [];
+    this.systemExclude = false;
     this.sampleRate = 48000;
     this.listening = false;
   }
 
-  /** Makes the running helpers match `apps` ([{exe, name, gain}]) while listening. */
-  apply({ listening, apps, sampleRate }) {
+  /**
+   * Makes the running helpers match the request.
+   * { listening, apps: [{exe}], sampleRate, systemExclude: boolean }
+   */
+  apply({ listening, apps, sampleRate, systemExclude }) {
     this.listening = listening;
-    this.wanted = listening ? apps.map((a) => a.exe) : [];
+    this.wantedApps = listening ? (apps || []).map((a) => a.exe) : [];
+    this.systemExclude = Boolean(listening && systemExclude);
     if (sampleRate) this.sampleRate = sampleRate;
 
-    for (const exe of [...this.running.keys()]) {
-      if (!this.wanted.includes(exe)) this.stop(exe);
+    for (const key of [...this.running.keys()]) {
+      if (key === SYSTEM_KEY) {
+        if (!this.systemExclude) this.stop(key);
+      } else if (!this.wantedApps.includes(key)) {
+        this.stop(key);
+      }
     }
-    for (const exe of this.wanted) {
-      if (!this.running.has(exe)) this.start(exe);
+    for (const exe of this.wantedApps) {
+      if (!this.running.has(exe)) this.startApp(exe);
     }
+    if (this.systemExclude && !this.running.has(SYSTEM_KEY)) this.startSystemExclude();
   }
 
-  start(exe) {
+  startApp(exe) {
+    this.spawnHelper(exe, ['capture', String(this.sampleRate), exe], () => this.wantedApps.includes(exe));
+  }
+
+  startSystemExclude() {
+    // process.pid is the main process; renderers are its children, so excluding
+    // this tree leaves EchoClip's own playback out of system audio.
+    this.spawnHelper(SYSTEM_KEY, ['capture-exclude', String(this.sampleRate), String(process.pid)], () => this.systemExclude);
+  }
+
+  spawnHelper(key, args, stillWanted) {
     let child;
     try {
-      child = spawn(ensureHelper(), ['capture', String(this.sampleRate), exe], {
+      child = spawn(ensureHelper(), args, {
         windowsHide: true,
         stdio: ['pipe', 'pipe', 'pipe'],
       });
     } catch (err) {
-      this.onStatus({ exe, state: 'error', message: err.message });
+      this.onStatus({ exe: key, state: 'error', message: err.message });
       return;
     }
 
     const entry = { child, state: 'waiting', message: null, sampleRate: this.sampleRate };
-    this.running.set(exe, entry);
-    this.onStatus({ exe, state: 'waiting' });
+    this.running.set(key, entry);
+    this.onStatus({ exe: key, state: 'waiting' });
 
-    // The helper writes packets: uint32 processId, uint32 byteCount, then PCM.
-    // A packet can be split across several stdout chunks, so leftovers are kept.
     let leftover = Buffer.alloc(0);
     child.stdout.on('data', (chunk) => {
       leftover = Buffer.concat([leftover, chunk]);
       while (leftover.length >= 8) {
         const bytes = leftover.readUInt32LE(4);
         if (leftover.length < 8 + bytes) break;
-        // Copy just this packet's audio so the leftover buffer can move on.
         const pcm = Buffer.from(leftover.subarray(8, 8 + bytes));
         leftover = leftover.subarray(8 + bytes);
-        if (bytes > 0) this.onPcm({ exe, pcm });
+        if (bytes > 0) this.onPcm({ exe: key, pcm });
       }
     });
 
@@ -143,43 +163,42 @@ class AppsCapture {
           const msg = JSON.parse(line);
           entry.state = msg.state || entry.state;
           entry.message = msg.message || null;
-          this.onStatus({ exe, state: entry.state, message: entry.message });
+          this.onStatus({ exe: key, state: entry.state, message: entry.message });
         } catch {
-          // Ignore noise that is not a status line.
+          /* ignore */
         }
       }
     });
 
     child.on('error', (err) => {
-      if (this.running.get(exe) !== entry) return;
-      this.running.delete(exe);
-      this.onStatus({ exe, state: 'error', message: err.message });
+      if (this.running.get(key) !== entry) return;
+      this.running.delete(key);
+      this.onStatus({ exe: key, state: 'error', message: err.message });
     });
 
     child.on('exit', () => {
-      if (this.running.get(exe) !== entry) return;
-      this.running.delete(exe);
-      // Restart if the user still wants this app and we didn't stop it ourselves.
-      if (this.wanted.includes(exe)) {
-        this.onStatus({ exe, state: 'waiting' });
+      if (this.running.get(key) !== entry) return;
+      this.running.delete(key);
+      if (stillWanted()) {
+        this.onStatus({ exe: key, state: 'waiting' });
         setTimeout(() => {
-          if (this.wanted.includes(exe) && !this.running.has(exe)) this.start(exe);
+          if (!stillWanted() || this.running.has(key)) return;
+          if (key === SYSTEM_KEY) this.startSystemExclude();
+          else this.startApp(key);
         }, 1000);
       }
     });
   }
 
-  stop(exe) {
-    const entry = this.running.get(exe);
+  stop(key) {
+    const entry = this.running.get(key);
     if (!entry) return;
-    this.running.delete(exe);
+    this.running.delete(key);
     try {
-      // Closing stdin is the signal the helper waits for.
       entry.child.stdin.end();
     } catch {
       /* already gone */
     }
-    // Give it a moment to exit cleanly, then force it.
     setTimeout(() => {
       try {
         if (!entry.child.killed) entry.child.kill();
@@ -190,11 +209,11 @@ class AppsCapture {
   }
 
   stopAll() {
-    this.wanted = [];
-    for (const exe of [...this.running.keys()]) this.stop(exe);
+    this.wantedApps = [];
+    this.systemExclude = false;
+    for (const key of [...this.running.keys()]) this.stop(key);
   }
 
-  /** The status the UI shows for each selected app. */
   statuses() {
     const out = {};
     for (const [exe, entry] of this.running) {
@@ -204,4 +223,4 @@ class AppsCapture {
   }
 }
 
-module.exports = { AppsCapture, listApps, helperPath };
+module.exports = { AppsCapture, listApps, helperPath, SYSTEM_KEY };

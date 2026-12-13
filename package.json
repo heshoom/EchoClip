@@ -1,7 +1,7 @@
 {
   "name": "echoclip",
   "productName": "EchoClip",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Instant replay for audio: save the last few seconds of what you hear.",
   "author": "EchoClip",
   "license": "MIT",

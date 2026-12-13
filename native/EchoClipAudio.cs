@@ -13,6 +13,10 @@
 //       until its standard input is closed. Copies that start later are picked
 //       up as they appear.
 //
+//   EchoClipAudio capture-exclude <sampleRate> <processId>
+//       Records everything the PC plays except that process and the processes
+//       it started. EchoClip uses this so its own playback is not recorded.
+//
 //       Standard output is a stream of packets:
 //           uint32 processId, uint32 byteCount, then byteCount bytes of
 //           16-bit little-endian stereo PCM at <sampleRate>.
@@ -259,14 +263,16 @@ namespace EchoClip
         public volatile string Error;
 
         readonly int sampleRate;
+        readonly int loopbackMode; // 0 = include this process tree, 1 = exclude it
         readonly Stream output;
         readonly Thread thread;
         volatile bool stopRequested;
 
-        public Capture(uint processId, int sampleRate, Stream output)
+        public Capture(uint processId, int sampleRate, Stream output, int loopbackMode)
         {
             ProcessId = processId;
             this.sampleRate = sampleRate;
+            this.loopbackMode = loopbackMode;
             this.output = output;
             thread = new Thread(Run);
             thread.IsBackground = true;
@@ -279,12 +285,12 @@ namespace EchoClip
             stopRequested = true;
         }
 
-        static IAudioClient Activate(uint processId)
+        IAudioClient Activate()
         {
             ActivationParams parameters = new ActivationParams();
             parameters.ActivationType = 1;
-            parameters.TargetProcessId = processId;
-            parameters.ProcessLoopbackMode = 0;
+            parameters.TargetProcessId = ProcessId;
+            parameters.ProcessLoopbackMode = loopbackMode;
 
             IntPtr parametersPtr = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(ActivationParams)));
             IntPtr variantPtr = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(BlobPropVariant)));
@@ -317,7 +323,7 @@ namespace EchoClip
             IntPtr formatPtr = IntPtr.Zero;
             try
             {
-                IAudioClient client = Activate(ProcessId);
+                IAudioClient client = Activate();
 
                 // A per-app stream has no format of its own: Windows converts to whatever is asked for.
                 WaveFormat format = new WaveFormat();
@@ -408,11 +414,16 @@ namespace EchoClip
             {
                 if (args.Length == 1 && args[0] == "list") return List();
                 int rate;
+                uint pid;
                 if (args.Length == 3 && args[0] == "capture" && int.TryParse(args[1], out rate) && rate >= 8000 && rate <= 192000)
                 {
                     return CaptureApp(rate, args[2]);
                 }
-                Console.Error.WriteLine("Usage: EchoClipAudio list | capture <sampleRate> <exeName>");
+                if (args.Length == 3 && args[0] == "capture-exclude" && int.TryParse(args[1], out rate) && rate >= 8000 && rate <= 192000 && uint.TryParse(args[2], out pid) && pid > 0)
+                {
+                    return CaptureExclude(rate, pid);
+                }
+                Console.Error.WriteLine("Usage: EchoClipAudio list | capture <sampleRate> <exeName> | capture-exclude <sampleRate> <processId>");
                 return 2;
             }
             catch (Exception e)
@@ -638,7 +649,7 @@ namespace EchoClip
                 foreach (uint id in roots)
                 {
                     if (captures.Count >= MaxCaptures) break;
-                    if (!captures.ContainsKey(id) && !failures.ContainsKey(id)) captures[id] = new Capture(id, rate, output);
+                    if (!captures.ContainsKey(id) && !failures.ContainsKey(id)) captures[id] = new Capture(id, rate, output, 0);
                 }
 
                 bool recording = false;
@@ -659,6 +670,53 @@ namespace EchoClip
                 // React quickly while something is starting, otherwise poll at a relaxed pace.
                 Thread.Sleep(captures.Count > 0 && !recording ? 100 : PollMilliseconds);
             }
+        }
+
+        /// <summary>
+        /// Records the whole PC except one process tree. Used so EchoClip can
+        /// hear system audio without recording its own playback.
+        /// </summary>
+        static int CaptureExclude(int rate, uint processId)
+        {
+            Thread watchdog = new Thread(delegate ()
+            {
+                try
+                {
+                    Stream stdin = Console.OpenStandardInput();
+                    byte[] scratch = new byte[16];
+                    while (stdin.Read(scratch, 0, scratch.Length) > 0) { }
+                }
+                catch (Exception) { }
+                Environment.Exit(0);
+            });
+            watchdog.IsBackground = true;
+            watchdog.Start();
+
+            Stream output = Console.OpenStandardOutput();
+            Capture capture = new Capture(processId, rate, output, 1 /* exclude */);
+            string lastReport = null;
+
+            while (!capture.Ended)
+            {
+                string report;
+                if (capture.Error != null) report = "{\"state\":\"error\",\"message\":" + Json(capture.Error) + "}";
+                else if (capture.Started) report = "{\"state\":\"capturing\"}";
+                else report = "{\"state\":\"waiting\"}";
+
+                if (report != lastReport)
+                {
+                    lastReport = report;
+                    Console.Error.WriteLine(report);
+                }
+                Thread.Sleep(capture.Started ? PollMilliseconds : 100);
+            }
+
+            if (capture.Error != null)
+            {
+                Console.Error.WriteLine("{\"state\":\"error\",\"message\":" + Json(capture.Error) + "}");
+                return 1;
+            }
+            return 0;
         }
     }
 }

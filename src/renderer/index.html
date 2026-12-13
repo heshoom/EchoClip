@@ -91,10 +91,32 @@
             <span data-icon="folder"></span>Open folder
           </button>
         </div>
+        <div class="library-tools" id="library-tools" hidden>
+          <label class="search">
+            <span data-icon="search"></span>
+            <input id="library-search" type="search" placeholder="Search names or captions" autocomplete="off" spellcheck="false" />
+          </label>
+          <div class="filter-row">
+            <select id="filter-date" aria-label="Filter by date">
+              <option value="all">Any time</option>
+              <option value="today">Today</option>
+              <option value="7">Last 7 days</option>
+              <option value="30">Last 30 days</option>
+            </select>
+            <select id="filter-format" aria-label="Filter by format">
+              <option value="all">Any format</option>
+            </select>
+            <select id="filter-captions" aria-label="Filter by captions">
+              <option value="all">Captions: any</option>
+              <option value="yes">Has captions</option>
+              <option value="no">No captions</option>
+            </select>
+          </div>
+        </div>
         <div class="clip-list" id="clip-list"></div>
         <div class="empty" id="empty" hidden>
           <span class="empty-icon" data-icon="wave"></span>
-          <h3>No clips yet</h3>
+          <h3 id="empty-title">No clips yet</h3>
           <p id="empty-text"></p>
         </div>
       </section>
@@ -139,14 +161,33 @@
               <span class="row-title">Shortcut</span>
               <span class="row-sub" id="hotkey-sub"></span>
             </div>
-            <button class="hotkey" id="set-hotkey" title="Click, then press a new shortcut"></button>
+            <button class="hotkey" id="set-hotkey" data-hotkey="hotkey" title="Click, then press a new shortcut"></button>
           </div>
+          <div id="extra-hotkeys"></div>
           <div class="row">
             <div class="row-text">
               <span class="row-title">Keep in memory</span>
               <span class="row-sub" id="buffer-sub"></span>
             </div>
             <select id="set-buffer" aria-label="How much audio to keep in memory"></select>
+          </div>
+        </section>
+
+        <section class="group">
+          <h3>Capture</h3>
+          <div class="row">
+            <div class="row-text">
+              <span class="row-title">Exclude EchoClip playback</span>
+              <span class="row-sub">System audio skips this app so the player is not recorded again</span>
+            </div>
+            <button class="switch" id="set-exclude-own" role="switch" aria-label="Exclude EchoClip playback"></button>
+          </div>
+          <div class="row">
+            <div class="row-text">
+              <span class="row-title">Gaming overlay</span>
+              <span class="row-sub">Small always-on-top Clip button while you play</span>
+            </div>
+            <button class="switch" id="set-overlay" role="switch" aria-label="Gaming overlay"></button>
           </div>
         </section>
 
@@ -191,6 +232,13 @@
             </div>
             <select id="set-caption-language" aria-label="Spoken language"></select>
           </div>
+          <div class="row">
+            <div class="row-text">
+              <span class="row-title">Name clips from captions</span>
+              <span class="row-sub">After transcription, use the first line as the clip name</span>
+            </div>
+            <button class="switch" id="set-auto-name" role="switch" aria-label="Name clips from captions"></button>
+          </div>
         </section>
 
         <section class="group">
@@ -208,6 +256,13 @@
               <span class="row-sub" id="login-sub"></span>
             </div>
             <button class="switch" id="set-login" role="switch" aria-label="Start with Windows"></button>
+          </div>
+          <div class="row">
+            <div class="row-text">
+              <span class="row-title">Check for updates</span>
+              <span class="row-sub">Looks for a newer GitHub release when EchoClip starts</span>
+            </div>
+            <button class="switch" id="set-updates" role="switch" aria-label="Check for updates"></button>
           </div>
         </section>
 
@@ -280,6 +335,14 @@
           <button class="primary-btn" id="export-confirm">Export</button>
         </div>
       </div>
+    </div>
+
+    <div class="update-banner" id="update-banner" hidden>
+      <span id="update-text"></span>
+      <button class="text-btn" id="update-open">View release</button>
+      <button class="icon-btn small" id="update-dismiss" aria-label="Dismiss update" title="Dismiss">
+        <span data-icon="close"></span>
+      </button>
     </div>
 
     <div class="float-stack">

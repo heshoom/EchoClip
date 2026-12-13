@@ -30,6 +30,7 @@ const state = {
   settings: null,
   meta: null,
   hotkeyRegistered: false,
+  hotkeysBound: {},
   clips: [],
   engineReady: false,
   engineError: null,
@@ -39,6 +40,12 @@ const state = {
   exportId: null,
   exportFormat: 'mp3',
   capturingHotkey: false,
+  capturingHotkeyKey: null,
+  filterQuery: '',
+  filterDate: 'all',
+  filterFormat: 'all',
+  filterCaptions: 'all',
+  pendingUpdate: null,
 };
 
 // Feature modules, created in boot() once settings have loaded.
@@ -83,6 +90,7 @@ function captureConfig(s) {
   return {
     listening: s.listening,
     captureSystem: s.captureSystem,
+    excludeOwnPlayback: s.excludeOwnPlayback,
     systemGain: s.systemGain,
     inputs: s.inputs.map(({ id, gain }) => ({ id, gain })),
     apps: s.apps.map(({ exe, gain }) => ({ exe, gain })),
@@ -90,10 +98,11 @@ function captureConfig(s) {
 }
 
 /** Takes a fresh settings object from the main process and makes the app match it. */
-function applySettings(next, hotkeyRegistered) {
+function applySettings(next, { hotkeyRegistered, hotkeysBound } = {}) {
   const prev = state.settings;
   state.settings = next;
-  state.hotkeyRegistered = hotkeyRegistered;
+  if (typeof hotkeyRegistered === 'boolean') state.hotkeyRegistered = hotkeyRegistered;
+  if (hotkeysBound) state.hotkeysBound = hotkeysBound;
 
   if (state.engineReady) {
     if (prev.bufferMinutes !== next.bufferMinutes) engine.resize(next.bufferMinutes * 60);
@@ -108,6 +117,7 @@ function applySettings(next, hotkeyRegistered) {
   renderSettings();
   renderEmptyText();
   renderCaptionToggle();
+  syncOverlay();
   sources.render();
   captions.refresh();
   captions.tick();
@@ -117,10 +127,23 @@ async function updateSettings(patch) {
   try {
     const result = await echo.updateSettings(patch);
     if (result.error) toast(result.error, { kind: 'error' });
-    applySettings(result.settings, result.hotkeyRegistered);
+    applySettings(result.settings, result);
   } catch (err) {
     toast(errorMessage(err), { kind: 'error' });
   }
+}
+
+function syncOverlay() {
+  if (!state.settings) return;
+  const canClip = state.engineReady && state.settings.listening && !state.engineError && engine.filledSeconds >= 0.5;
+  echo.syncOverlay({
+    listening: state.settings.listening,
+    canClip,
+    saving: state.saving,
+    bufferText: state.engineReady
+      ? `${fmtTime(engine.filledSeconds)} / ${fmtLength(state.settings.bufferMinutes * 60)}`
+      : '',
+  });
 }
 
 // ------------------------------------------------------------------ status
@@ -166,8 +189,20 @@ function renderStatus() {
     let liveCount = 0;
     const problems = [];
     if (s.captureSystem) {
-      if (engine.system.stream) liveCount++;
-      else if (engine.system.error) problems.push(`System audio isn't available. ${engine.system.error}`);
+      if (s.excludeOwnPlayback) {
+        const status = engine.apps.get('__system__');
+        if (status && status.state === 'capturing') liveCount++;
+        else if (status && status.state === 'error') {
+          problems.push(`System audio isn't available. ${status.message || "Couldn't start capture."}`);
+        } else {
+          // Helper is still starting, or waiting for the first packet.
+          liveCount++;
+        }
+      } else if (engine.system.stream) {
+        liveCount++;
+      } else if (engine.system.error) {
+        problems.push(`System audio isn't available. ${engine.system.error}`);
+      }
     }
     for (const input of s.inputs) {
       const running = engine.inputs.get(input.id);
@@ -262,7 +297,7 @@ function commitSecondsInput() {
 
 // ---------------------------------------------------------------- clipping
 
-async function clipNow() {
+async function clipNow(options = {}) {
   if (state.saving) return;
   if (!state.engineReady || !state.settings.listening) {
     const message = 'Listening is paused. Turn it back on to clip.';
@@ -271,13 +306,17 @@ async function clipNow() {
     return;
   }
 
+  const max = state.settings.bufferMinutes * 60;
+  const wanted = Math.min(max, Math.max(1, Number(options.seconds) || state.settings.clipSeconds));
+  const openTrimAfter = Boolean(options.openTrim);
+
   state.saving = true;
   renderStatus();
   renderLength();
+  syncOverlay();
   let clipId = null;
 
   try {
-    const wanted = state.settings.clipSeconds;
     const snap = await engine.snapshot(wanted);
     const duration = snap.frames / snap.sampleRate;
     if (duration < 0.5) throw new Error('Nothing has been recorded yet. Try again in a moment.');
@@ -292,7 +331,7 @@ async function clipNow() {
     const clip = await echo.clipEnd(clipId, { duration, peaks });
     clipId = null;
 
-    state.clips.unshift(clip);
+    state.clips = [clip, ...state.clips.filter((c) => c.id !== clip.id)];
     renderClips({ highlight: clip.id });
     flashClipButton();
 
@@ -302,6 +341,7 @@ async function clipNow() {
       : `Saved the last ${fmtLength(wanted)}`;
     toast(message, { action: { label: 'Play', run: () => playClip(clip.id) } });
     echo.notify('Clip saved', `${clip.name} · ${fmtTime(duration)}`);
+    if (openTrimAfter) openTrim(clip.id);
   } catch (err) {
     if (clipId) echo.clipAbort(clipId).catch(() => {});
     const message = errorMessage(err);
@@ -311,6 +351,7 @@ async function clipNow() {
     state.saving = false;
     renderStatus();
     renderLength();
+    syncOverlay();
   }
 }
 
@@ -340,10 +381,48 @@ function captionButtonClass(clip) {
   return hasCaptions(clip) ? ' has-captions' : '';
 }
 
+function captionSearchText(clip) {
+  if (!hasCaptions(clip)) return '';
+  return clip.captions.segments.map((s) => s.text).join(' ').toLowerCase();
+}
+
+function startOfLocalDay(ts = Date.now()) {
+  const d = new Date(ts);
+  d.setHours(0, 0, 0, 0);
+  return d.getTime();
+}
+
+function filteredClips() {
+  const query = state.filterQuery.trim().toLowerCase();
+  const dayStart = startOfLocalDay();
+  return state.clips.filter((clip) => {
+    if (state.filterFormat !== 'all' && clip.format !== state.filterFormat) return false;
+    if (state.filterCaptions === 'yes' && !hasCaptions(clip)) return false;
+    if (state.filterCaptions === 'no' && hasCaptions(clip)) return false;
+    if (state.filterDate === 'today' && clip.createdAt < dayStart) return false;
+    if (state.filterDate === '7' && clip.createdAt < Date.now() - 7 * 86400000) return false;
+    if (state.filterDate === '30' && clip.createdAt < Date.now() - 30 * 86400000) return false;
+    if (query) {
+      const hay = `${clip.name} ${captionSearchText(clip)}`.toLowerCase();
+      if (!hay.includes(query)) return false;
+    }
+    return true;
+  });
+}
+
+function filtersActive() {
+  return Boolean(
+    state.filterQuery.trim() ||
+      state.filterDate !== 'all' ||
+      state.filterFormat !== 'all' ||
+      state.filterCaptions !== 'all'
+  );
+}
+
 function clipRow(clip, highlight) {
   const isCurrent = clip.id === state.currentId;
   const row = el('div', {
-    class: `clip${isCurrent ? ' is-current' : ''}${clip.missing ? ' is-missing' : ''}${highlight ? ' is-new' : ''}`,
+    class: `clip${isCurrent ? ' is-current' : ''}${clip.missing ? ' is-missing' : ''}${clip.pinned ? ' is-pinned' : ''}${highlight ? ' is-new' : ''}`,
     'data-id': clip.id,
   });
 
@@ -390,6 +469,9 @@ function clipRow(clip, highlight) {
   const actionButton = (action, icon, label, extraClass = '') =>
     el('button', { class: `icon-btn small${extraClass}`, 'data-action': action, title: label, 'aria-label': label, html: icon });
   const actions = el('div', { class: 'clip-actions' });
+  actions.append(
+    actionButton('pin', icons.pin, clip.pinned ? 'Unpin' : 'Pin', clip.pinned ? ' pin-btn is-on' : ' pin-btn')
+  );
   if (!clip.missing) {
     actions.append(
       actionButton('captions', icons.captions, 'Captions', captionButtonClass(clip)),
@@ -405,12 +487,39 @@ function clipRow(clip, highlight) {
   return row;
 }
 
+function renderLibraryTools() {
+  const tools = $('#library-tools');
+  tools.hidden = state.clips.length === 0 && !filtersActive();
+  const formats = [...new Set(state.clips.map((c) => c.format))].sort();
+  const select = $('#filter-format');
+  const current = state.filterFormat;
+  select.replaceChildren(
+    el('option', { value: 'all', text: 'Any format' }),
+    ...formats.map((f) => el('option', { value: f, text: f.toUpperCase() }))
+  );
+  select.value = formats.includes(current) ? current : 'all';
+  if (select.value !== current) state.filterFormat = select.value;
+}
+
 function renderClips({ highlight = null } = {}) {
+  renderLibraryTools();
+  const visible = filteredClips();
   const list = $('#clip-list');
-  list.replaceChildren(...state.clips.map((clip) => clipRow(clip, clip.id === highlight)));
-  $('#clip-count').textContent = String(state.clips.length);
-  $('#empty').hidden = state.clips.length > 0;
-  list.hidden = state.clips.length === 0;
+  list.replaceChildren(...visible.map((clip) => clipRow(clip, clip.id === highlight)));
+  $('#clip-count').textContent = filtersActive()
+    ? `${visible.length}/${state.clips.length}`
+    : String(state.clips.length);
+
+  const empty = state.clips.length === 0 || visible.length === 0;
+  $('#empty').hidden = !empty;
+  list.hidden = empty;
+  if (state.clips.length === 0) {
+    $('#empty-title').textContent = 'No clips yet';
+    renderEmptyText();
+  } else if (visible.length === 0) {
+    $('#empty-title').textContent = 'No matching clips';
+    $('#empty-text').textContent = 'Try a different search or clear the filters.';
+  }
 
   for (const row of list.children) {
     const clip = findClip(row.dataset.id);
@@ -516,12 +625,31 @@ function onTrimmed(clip, mode) {
   }
 }
 
+async function togglePin(id) {
+  const clip = findClip(id);
+  if (!clip) return;
+  try {
+    const updated = await echo.pinClip(id, !clip.pinned);
+    state.clips = state.clips.filter((c) => c.id !== id);
+    if (updated.pinned) state.clips.unshift(updated);
+    else {
+      const insertAt = state.clips.findIndex((c) => !c.pinned && c.createdAt < updated.createdAt);
+      if (insertAt < 0) state.clips.push(updated);
+      else state.clips.splice(insertAt, 0, updated);
+    }
+    renderClips();
+  } catch (err) {
+    toast(errorMessage(err), { kind: 'error' });
+  }
+}
+
 function onClipListClick(event) {
   const button = event.target.closest('[data-action]');
   if (!button) return;
   const id = button.closest('.clip').dataset.id;
   const action = button.dataset.action;
   if (action === 'play') playClip(id);
+  else if (action === 'pin') togglePin(id);
   else if (action === 'captions') captions.open(id);
   else if (action === 'trim') openTrim(id);
   else if (action === 'export') openExport(id);
@@ -810,10 +938,57 @@ function buildStaticControls() {
   $('#set-login').disabled = !state.meta.isPackaged;
 }
 
+function hotkeyButtonLabel(value) {
+  if (!value) return [el('span', { class: 'hotkey-empty', text: 'Not set' })];
+  return prettyHotkey(value).map((key) => el('kbd', { text: key }));
+}
+
+function renderExtraHotkeys() {
+  const extras = state.meta.extraHotkeys || [];
+  const host = $('#extra-hotkeys');
+  host.replaceChildren(
+    ...extras.map((item) => {
+      const bound = state.hotkeysBound[item.key];
+      const value = state.settings[item.key] || '';
+      const sub = el('span', {
+        class: `row-sub${value && !bound ? ' is-warning' : ''}`,
+        text: !value
+          ? 'Optional. Click to assign a shortcut'
+          : bound
+            ? 'Works in any app or game'
+            : "Couldn't be registered. Another app may be using it.",
+      });
+      const button = el('button', {
+        class: 'hotkey',
+        id: `set-${item.key}`,
+        'data-hotkey': item.key,
+        title: 'Click, then press a new shortcut. Esc clears.',
+      });
+      if (!state.capturingHotkey || state.capturingHotkeyKey !== item.key) {
+        button.replaceChildren(...hotkeyButtonLabel(value));
+      }
+      button.addEventListener('click', () => beginHotkeyCapture(item.key));
+      button.addEventListener('blur', () => {
+        if (state.capturingHotkeyKey === item.key) endHotkeyCapture(null);
+      });
+      return el(
+        'div',
+        { class: 'row' },
+        el('div', { class: 'row-text' }, el('span', { class: 'row-title', text: item.label }), sub),
+        button
+      );
+    })
+  );
+}
+
 function renderSettings() {
   const s = state.settings;
   setSwitch($('#set-tray'), s.closeToTray);
   setSwitch($('#set-login'), s.launchAtLogin);
+  setSwitch($('#set-exclude-own'), s.excludeOwnPlayback);
+  setSwitch($('#set-overlay'), s.showOverlay);
+  setSwitch($('#set-auto-name'), s.autoNameFromCaptions);
+  setSwitch($('#set-updates'), s.checkForUpdates);
 
   $('#set-buffer').value = String(s.bufferMinutes);
   const megabytes = Math.round((s.bufferMinutes * 60 * (state.engineReady ? engine.sampleRate : 48000) * 4) / 1e6);
@@ -830,13 +1005,14 @@ function renderSettings() {
   $('#set-caption-model').value = s.captionModel;
   $('#set-caption-language').value = s.captionLanguage;
 
-  if (!state.capturingHotkey) {
-    $('#set-hotkey').replaceChildren(...prettyHotkey(s.hotkey).map((key) => el('kbd', { text: key })));
+  if (!state.capturingHotkey || state.capturingHotkeyKey !== 'hotkey') {
+    $('#set-hotkey').replaceChildren(...hotkeyButtonLabel(s.hotkey));
     $('#hotkey-sub').textContent = state.hotkeyRegistered
       ? 'Works in any app or game'
       : "Couldn't be registered. Another app may be using it.";
     $('#hotkey-sub').classList.toggle('is-warning', !state.hotkeyRegistered);
   }
+  if (!state.capturingHotkey) renderExtraHotkeys();
 }
 
 function openSettings() {
@@ -870,11 +1046,25 @@ function keyFromCode(code) {
   return NAMED_KEYS[code] || null;
 }
 
+function hotkeyTarget(key) {
+  return key === 'hotkey' ? $('#set-hotkey') : $(`#set-${key}`);
+}
+
+function hotkeySub(key) {
+  if (key === 'hotkey') return $('#hotkey-sub');
+  const button = hotkeyTarget(key);
+  return button ? button.previousElementSibling?.querySelector?.('.row-sub') || button.parentElement.querySelector('.row-sub') : null;
+}
+
 function onHotkeyKeydown(event) {
   event.preventDefault();
   event.stopPropagation();
+  const keyName = state.capturingHotkeyKey;
+  const button = hotkeyTarget(keyName);
+  const sub = hotkeySub(keyName);
   if (event.key === 'Escape') {
-    endHotkeyCapture(null);
+    // Esc clears optional hotkeys; the main shortcut just cancels editing.
+    endHotkeyCapture(keyName === 'hotkey' ? null : '');
     return;
   }
   const mods = [];
@@ -885,27 +1075,35 @@ function onHotkeyKeydown(event) {
   const key = keyFromCode(event.code);
 
   if (!key) {
-    // Only modifiers are held so far.
-    $('#set-hotkey').textContent = mods.length ? `${prettyHotkey(mods.join('+')).join(' + ')} + …` : 'Press a shortcut…';
+    if (button) button.textContent = mods.length ? `${prettyHotkey(mods.join('+')).join(' + ')} + …` : 'Press a shortcut…';
     return;
   }
   const isFunctionKey = /^F\d{1,2}$/.test(key);
   const hasStrongModifier = event.ctrlKey || event.altKey || event.metaKey;
   if (!isFunctionKey && !hasStrongModifier) {
-    $('#hotkey-sub').textContent = 'Add Ctrl or Alt, or use a function key.';
-    $('#hotkey-sub').classList.add('is-warning');
+    if (sub) {
+      sub.textContent = 'Add Ctrl or Alt, or use a function key.';
+      sub.classList.add('is-warning');
+    }
     return;
   }
   endHotkeyCapture([...mods, key].join('+'));
 }
 
-async function beginHotkeyCapture() {
+async function beginHotkeyCapture(key = 'hotkey') {
   if (state.capturingHotkey) return;
   state.capturingHotkey = true;
-  $('#set-hotkey').classList.add('is-capturing');
-  $('#set-hotkey').textContent = 'Press a shortcut…';
-  $('#hotkey-sub').textContent = 'Press Esc to cancel';
-  $('#hotkey-sub').classList.remove('is-warning');
+  state.capturingHotkeyKey = key;
+  const button = hotkeyTarget(key);
+  const sub = hotkeySub(key);
+  if (button) {
+    button.classList.add('is-capturing');
+    button.textContent = 'Press a shortcut…';
+  }
+  if (sub) {
+    sub.textContent = key === 'hotkey' ? 'Press Esc to cancel' : 'Press Esc to clear';
+    sub.classList.remove('is-warning');
+  }
   window.addEventListener('keydown', onHotkeyKeydown, true);
   // The current shortcut must not fire (or be swallowed) while a new one is typed.
   await echo.suspendHotkey(true);
@@ -913,10 +1111,15 @@ async function beginHotkeyCapture() {
 
 async function endHotkeyCapture(accelerator) {
   if (!state.capturingHotkey) return;
+  const key = state.capturingHotkeyKey || 'hotkey';
   state.capturingHotkey = false;
+  state.capturingHotkeyKey = null;
   window.removeEventListener('keydown', onHotkeyKeydown, true);
-  $('#set-hotkey').classList.remove('is-capturing');
-  if (accelerator && accelerator !== state.settings.hotkey) await updateSettings({ hotkey: accelerator });
+  const button = hotkeyTarget(key);
+  if (button) button.classList.remove('is-capturing');
+  if (accelerator !== null && accelerator !== state.settings[key]) {
+    await updateSettings({ [key]: accelerator });
+  }
   await echo.suspendHotkey(false);
   renderSettings();
 }
@@ -930,6 +1133,10 @@ function wireSettings() {
     $(selector).addEventListener('click', () => updateSettings({ [key]: !state.settings[key] }));
   toggle('#set-tray', 'closeToTray');
   toggle('#set-login', 'launchAtLogin');
+  toggle('#set-exclude-own', 'excludeOwnPlayback');
+  toggle('#set-overlay', 'showOverlay');
+  toggle('#set-auto-name', 'autoNameFromCaptions');
+  toggle('#set-updates', 'checkForUpdates');
   toggle('#listen-switch', 'listening');
 
   $('#set-buffer').addEventListener('change', (e) => updateSettings({ bufferMinutes: Number(e.target.value) }));
@@ -939,8 +1146,10 @@ function wireSettings() {
   $('#set-caption-language').addEventListener('change', (e) => updateSettings({ captionLanguage: e.target.value }));
   $('#set-dir').addEventListener('click', () => echo.chooseClipsDir());
 
-  $('#set-hotkey').addEventListener('click', beginHotkeyCapture);
-  $('#set-hotkey').addEventListener('blur', () => endHotkeyCapture(null));
+  $('#set-hotkey').addEventListener('click', () => beginHotkeyCapture('hotkey'));
+  $('#set-hotkey').addEventListener('blur', () => {
+    if (state.capturingHotkeyKey === 'hotkey') endHotkeyCapture(null);
+  });
 }
 
 // -------------------------------------------------------------------- boot
@@ -956,11 +1165,56 @@ function dismissTopmost() {
   return true;
 }
 
+function showUpdateBanner(info) {
+  state.pendingUpdate = info;
+  $('#update-text').textContent = `EchoClip ${info.version} is available`;
+  $('#update-banner').hidden = false;
+}
+
+function hideUpdateBanner() {
+  state.pendingUpdate = null;
+  $('#update-banner').hidden = true;
+}
+
+async function maybeCheckUpdates() {
+  if (!state.settings.checkForUpdates) return;
+  try {
+    const result = await echo.checkForUpdates();
+    if (result.updateAvailable && !result.dismissed) showUpdateBanner(result);
+  } catch {
+    // Offline or rate-limited — ignore quietly.
+  }
+}
+
+function wireLibraryFilters() {
+  const search = $('#library-search');
+  search.addEventListener(
+    'input',
+    debounce(() => {
+      state.filterQuery = search.value;
+      renderClips();
+    }, 120)
+  );
+  $('#filter-date').addEventListener('change', (e) => {
+    state.filterDate = e.target.value;
+    renderClips();
+  });
+  $('#filter-format').addEventListener('change', (e) => {
+    state.filterFormat = e.target.value;
+    renderClips();
+  });
+  $('#filter-captions').addEventListener('change', (e) => {
+    state.filterCaptions = e.target.value;
+    renderClips();
+  });
+}
+
 function wireGlobal() {
-  $('#btn-clip').addEventListener('click', clipNow);
+  $('#btn-clip').addEventListener('click', () => clipNow());
   $('#capture-retry').addEventListener('click', () => engine.retry());
   $('#btn-open-folder').addEventListener('click', () => echo.openClipsFolder());
   $('#clip-list').addEventListener('click', onClipListClick);
+  wireLibraryFilters();
 
   const secondsInput = $('#clip-seconds');
   secondsInput.addEventListener('change', commitSecondsInput);
@@ -972,6 +1226,14 @@ function wireGlobal() {
   $('#export-confirm').addEventListener('click', confirmExport);
   $('#export-modal').addEventListener('pointerdown', (event) => {
     if (event.target === event.currentTarget) closeExport();
+  });
+
+  $('#update-open').addEventListener('click', () => {
+    if (state.pendingUpdate) echo.openUpdate(state.pendingUpdate.url);
+  });
+  $('#update-dismiss').addEventListener('click', () => {
+    if (state.pendingUpdate) echo.dismissUpdate(state.pendingUpdate.version);
+    hideUpdateBanner();
   });
 
   window.addEventListener('keydown', (event) => {
@@ -990,22 +1252,26 @@ function wireGlobal() {
 
   window.addEventListener('focus', refreshClips);
 
-  echo.onClipTrigger(clipNow);
-  echo.onSettingsChanged(({ settings, hotkeyRegistered }) => {
+  echo.onClipTrigger((options) => clipNow(options));
+  echo.onSettingsChanged((payload) => {
+    const { settings, hotkeyRegistered, hotkeysBound } = payload;
     const unchanged =
       JSON.stringify(settings) === JSON.stringify(state.settings) &&
-      hotkeyRegistered === state.hotkeyRegistered;
-    if (!unchanged) applySettings(settings, hotkeyRegistered);
+      hotkeyRegistered === state.hotkeyRegistered &&
+      JSON.stringify(hotkeysBound || {}) === JSON.stringify(state.hotkeysBound);
+    if (!unchanged) applySettings(settings, payload);
   });
 
   engine.addEventListener('status', () => {
     renderStatus();
     sources.render();
+    syncOverlay();
   });
   engine.addEventListener('devices', () => sources.refreshDevices());
   engine.addEventListener('meter', (event) => {
     meter.push(event.detail.peak);
     renderBuffer(event.detail.filledSeconds, event.detail.capacitySeconds);
+    syncOverlay();
   });
 }
 
@@ -1016,6 +1282,7 @@ async function boot() {
   state.meta = init;
   state.settings = init.settings;
   state.hotkeyRegistered = init.hotkeyRegistered;
+  state.hotkeysBound = init.hotkeysBound || {};
   state.clips = await echo.listClips();
 
   sources = initSources({ state, engine, updateSettings });
@@ -1064,6 +1331,8 @@ async function boot() {
   }
   renderStatus();
   renderSettings();
+  syncOverlay();
+  maybeCheckUpdates();
 }
 
 boot();

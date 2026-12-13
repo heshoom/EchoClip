@@ -83,13 +83,22 @@ export class CaptureEngine extends EventTarget {
     });
   }
 
-  /** Applies the app's level and hands the samples to the worklet. */
+  /**
+   * Applies the right level and hands samples to the worklet.
+   * `exe` is an app name, or `__system__` for exclude-self system audio.
+   */
   injectAppPcm(exe, pcm) {
     if (!this.node || !this.config || !this.config.listening) return;
-    const app = this.config.apps.find((a) => a.exe === exe);
-    if (!app) return;
+    let gain = 1;
+    if (exe === '__system__') {
+      if (!this.config.captureSystem || !this.config.excludeOwnPlayback) return;
+      gain = this.config.systemGain;
+    } else {
+      const app = this.config.apps.find((a) => a.exe === exe);
+      if (!app) return;
+      gain = app.gain;
+    }
     const samples = new Int16Array(pcm);
-    const gain = app.gain;
     if (gain !== 1) {
       for (let i = 0; i < samples.length; i++) {
         const v = Math.round(samples[i] * gain);
@@ -128,7 +137,8 @@ export class CaptureEngine extends EventTarget {
 
   /**
    * Makes the running capture match `config`:
-   * { listening, captureSystem, systemGain, inputs: [{ id, gain }], apps: [{ exe, gain }] }.
+   * { listening, captureSystem, excludeOwnPlayback, systemGain,
+   *   inputs: [{ id, gain }], apps: [{ exe, gain }] }.
    * Safe to call as often as needed.
    */
   apply(config) {
@@ -146,11 +156,15 @@ export class CaptureEngine extends EventTarget {
   async reconcile() {
     const c = this.config;
     this.systemGain.gain.value = c.systemGain;
+    // Chromium loopback when we are allowed to hear ourselves; otherwise the
+    // helper records system audio with EchoClip left out.
+    const useChromiumSystem = c.captureSystem && !c.excludeOwnPlayback;
+    const useExcludeSystem = c.captureSystem && c.excludeOwnPlayback;
 
     if (!c.listening) {
       this.stopSystem();
       for (const id of [...this.inputs.keys()]) this.stopInput(id);
-      await window.echo.applyApps({ listening: false, apps: [], sampleRate: this.sampleRate });
+      await window.echo.applyApps({ listening: false, apps: [], sampleRate: this.sampleRate, systemExclude: false });
       this.apps.clear();
       if (this.ctx.state === 'running') await this.ctx.suspend();
       // Pausing drops what was buffered, so a later clip never reaches back past the pause.
@@ -162,7 +176,7 @@ export class CaptureEngine extends EventTarget {
 
     if (this.ctx.state !== 'running') await this.ctx.resume();
 
-    if (!c.captureSystem) this.stopSystem();
+    if (!useChromiumSystem) this.stopSystem();
     else if (!this.system.stream) await this.startSystem();
 
     const wanted = new Map(c.inputs.map((input) => [input.id, input]));
@@ -177,6 +191,7 @@ export class CaptureEngine extends EventTarget {
 
     // Drop status for apps that are no longer selected.
     const selected = new Set(c.apps.map((a) => a.exe));
+    selected.add('__system__');
     for (const exe of [...this.apps.keys()]) {
       if (!selected.has(exe)) this.apps.delete(exe);
     }
@@ -184,6 +199,7 @@ export class CaptureEngine extends EventTarget {
       listening: true,
       apps: c.apps,
       sampleRate: this.sampleRate,
+      systemExclude: useExcludeSystem,
     });
     this.emitStatus();
   }

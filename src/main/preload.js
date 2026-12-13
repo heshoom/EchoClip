@@ -17,6 +17,7 @@ contextBridge.exposeInMainWorld('echo', {
 
   listClips: () => ipcRenderer.invoke('library:list'),
   renameClip: (id, name) => ipcRenderer.invoke('library:rename', id, name),
+  pinClip: (id, pinned) => ipcRenderer.invoke('library:pin', id, pinned),
   deleteClip: (id) => ipcRenderer.invoke('library:delete', id),
   exportClip: (id, format, bitrate) => ipcRenderer.invoke('library:export', id, format, bitrate),
   trimClip: (id, start, end, mode) => ipcRenderer.invoke('library:trim', id, start, end, mode),
@@ -37,7 +38,15 @@ contextBridge.exposeInMainWorld('echo', {
   onAppPcm: (callback) => ipcRenderer.on('apps:pcm', (_event, payload) => callback(payload)),
   onAppStatus: (callback) => ipcRenderer.on('apps:status', (_event, payload) => callback(payload)),
 
-  onClipTrigger: (callback) => ipcRenderer.on('clip:trigger', () => callback()),
+  syncOverlay: (state) => ipcRenderer.send('overlay:sync', state),
+  setOverlayVisible: (visible) => ipcRenderer.invoke('overlay:set-visible', visible),
+
+  checkForUpdates: () => ipcRenderer.invoke('updates:check'),
+  dismissUpdate: (version) => ipcRenderer.invoke('updates:dismiss', version),
+  openUpdate: (url) => ipcRenderer.invoke('updates:open', url),
+
+  onClipTrigger: (callback) =>
+    ipcRenderer.on('clip:trigger', (_event, options) => callback(options || {})),
   onSettingsChanged: (callback) =>
     ipcRenderer.on('settings:changed', (_event, payload) => callback(payload)),
 });
