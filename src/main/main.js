@@ -22,6 +22,7 @@ const path = require('path');
 const { Settings, BUFFER_MINUTES } = require('./settings');
 const { Library } = require('./library');
 const { Transcriber } = require('./transcriber');
+const { AppsCapture, listApps } = require('./apps');
 const { CAPTION_MODELS, CAPTION_LANGUAGES, formatCaptions } = require('./captions');
 const encoder = require('./encoder');
 
@@ -35,6 +36,7 @@ let tray = null;
 let settings = null;
 let library = null;
 let transcriber = null;
+let appsCapture = null;
 let quitting = false;
 let hotkeyRegistered = false;
 
@@ -59,6 +61,14 @@ function start() {
   library = new Library();
   transcriber = new Transcriber({
     onProgress: (id, stage, progress) => sendToRenderer('captions:progress', { id, stage, progress }),
+  });
+  appsCapture = new AppsCapture({
+    // PCM is copied into a fresh ArrayBuffer so Electron can transfer it to the window.
+    onPcm: ({ exe, pcm }) => {
+      const copy = pcm.buffer.slice(pcm.byteOffset, pcm.byteOffset + pcm.byteLength);
+      sendToRenderer('apps:pcm', { exe, pcm: copy });
+    },
+    onStatus: (status) => sendToRenderer('apps:status', status),
   });
 
   configureSession();
@@ -524,6 +534,21 @@ function registerIpc() {
     clipboard.writeText(String(text));
   });
 
+  // Per-app capture: the renderer asks us to start/stop helpers and feeds their
+  // PCM into the ring buffer. Listing is on demand when the sources menu opens.
+  ipcMain.handle('apps:list', () => listApps());
+
+  ipcMain.handle('apps:apply', (_event, { listening, apps, sampleRate }) => {
+    appsCapture.apply({
+      listening: Boolean(listening),
+      apps: Array.isArray(apps) ? apps : [],
+      sampleRate: Number(sampleRate) || 48000,
+    });
+    return appsCapture.statuses();
+  });
+
+  ipcMain.handle('apps:statuses', () => appsCapture.statuses());
+
   ipcMain.handle('library:reveal', (_event, id) => {
     shell.showItemInFolder(library.get(id).file);
   });
@@ -548,6 +573,7 @@ app.on('before-quit', () => {
 app.on('will-quit', () => {
   globalShortcut.unregisterAll();
   if (transcriber) transcriber.stopWorker();
+  if (appsCapture) appsCapture.stopAll();
 });
 
 app.on('window-all-closed', () => {

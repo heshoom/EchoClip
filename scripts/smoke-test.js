@@ -22,6 +22,24 @@ const path = require('path');
 
 const encoder = require('../src/main/encoder');
 
+/** Resolves a command on PATH, following WinGet shim links to the real exe. */
+function resolveCommand(name) {
+  if (process.env[`${name.toUpperCase()}_PATH`]) return process.env[`${name.toUpperCase()}_PATH`];
+  const probe = spawnSync('where.exe', [name], { encoding: 'utf8' });
+  const candidate = (probe.stdout || '').split(/\r?\n/).map((l) => l.trim()).find((l) => l && fs.existsSync(l));
+  if (!candidate) return name;
+  try {
+    // WinGet puts a tiny redirector on PATH; the real binary is the link target.
+    const linked = fs.readlinkSync(candidate);
+    if (linked && fs.existsSync(linked)) return linked;
+  } catch {
+    /* not a link */
+  }
+  return candidate;
+}
+
+const FFPLAY = resolveCommand('ffplay');
+
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'echoclip-smoke-'));
 const userData = path.join(root, 'profile');
 const clipsDir = path.join(root, 'clips');
@@ -173,6 +191,7 @@ async function run() {
     window.rowByFormat = (f) => [...document.querySelectorAll('.clip')].find((r) => r.querySelector('.badge').textContent === f);
     window.rowById = (id) => document.querySelector('.clip[data-id="' + id + '"]');
     window.sourceRows = () => [...document.querySelectorAll('#sources-popover .source')];
+    window.rowsOf = (kind) => sourceRows().filter((r) => r.dataset.kind === kind);
     0`);
 
   // --- capture starts by itself
@@ -287,49 +306,139 @@ async function run() {
 
   // --- choosing what to record
   async function testSources() {
+    await js(`
+      window.sourceRows = () => [...document.querySelectorAll('#sources-popover .source')];
+      window.rowsOf = (kind) => sourceRows().filter((r) => r.dataset.kind === kind);
+      0`);
     await js(`document.querySelector('#sources-btn').click()`);
     await waitFor('the sources menu', () => js(`!document.querySelector('#sources-popover').hidden && sourceRows().length >= 1`));
-    await sleep(700); // the device list arrives a moment after the menu opens
-    const names = await js(`sourceRows().map((r) => r.querySelector('.row-title').textContent)`);
-    check('sources menu lists system audio and the input devices', names[0] === 'System audio' && names.every(Boolean), names.join(' | '));
-    check('system audio is switched on in the menu', await js(`sourceRows()[0].querySelector('.switch').getAttribute('aria-checked') === 'true'`));
+    await sleep(700); // the device and app lists arrive a moment after the menu opens
+    const sections = await js(`([...document.querySelectorAll('#sources-popover .popover-title')].map((t) => t.textContent))`);
+    check(
+      'sources menu has system audio, apps and input devices',
+      sections[0] === 'Record from' && sections.includes('Apps & games') && sections.includes('Input devices'),
+      sections.join(' | ')
+    );
+    check('system audio is switched on in the menu', await js(`rowsOf('system')[0].querySelector('.switch').getAttribute('aria-checked') === 'true'`));
 
     // Opening a Bluetooth headset's microphone drops the headset into call
     // quality, which would be rude to whoever is listening to it right now.
-    const index = names.findIndex((n, i) => i > 0 && !/hands-free|bluetooth|headset|airpods|buds/i.test(n));
-    if (index < 0) {
-      console.log(`SKIP  recording from an input device  (${names.length > 1 ? 'only Bluetooth-style inputs found' : 'no input devices found'})`);
+    const inputs = await js(`rowsOf('input').map((r) => r.querySelector('.row-title').textContent)`);
+    const inputIndex = inputs.findIndex((n) => !/hands-free|bluetooth|headset|airpods|buds/i.test(n));
+    if (inputIndex < 0) {
+      console.log(`SKIP  recording from an input device  (${inputs.length ? 'only Bluetooth-style inputs found' : 'no input devices found'})`);
     } else {
-      const name = names[index];
-      await js(`sourceRows()[${index}].querySelector('.switch').click()`);
+      const name = inputs[inputIndex];
+      await js(`rowsOf('input')[${inputIndex}].querySelector('.switch').click()`);
       await waitFor('the input to be saved', async () => (await settingsNow()).inputs.length === 1);
-      await waitFor('the input to start', () => js(`Boolean(sourceRows()[${index}].querySelector('.source-level'))`));
+      await waitFor('the input to start', () => js(`Boolean(rowsOf('input')[${inputIndex}].querySelector('.source-level'))`));
       await sleep(1200);
       const detail = await js(`document.querySelector('#status-detail').textContent`);
-      const warning = await js(`(sourceRows()[${index}].querySelector('.row-sub.is-warning') || {}).textContent || ''`);
+      const warning = await js(`(rowsOf('input')[${inputIndex}].querySelector('.row-sub.is-warning') || {}).textContent || ''`);
       check('an input device can be added to the mix', (await stateIs('live')) && detail === `System audio + ${name}` && !warning, warning || detail);
       await shot('5-sources');
 
       await js(`(() => {
-        const slider = sourceRows()[${index}].querySelector('input[type=range]');
+        const slider = rowsOf('input')[${inputIndex}].querySelector('input[type=range]');
         slider.value = '0.5';
         slider.dispatchEvent(new Event('input', { bubbles: true }));
       })()`);
       await waitFor('the input level to be saved', async () => (await settingsNow()).inputs[0].gain === 0.5);
-      check('each source has its own level', await js(`sourceRows()[${index}].querySelector('.value').textContent === '50%'`));
+      check('each source has its own level', await js(`rowsOf('input')[${inputIndex}].querySelector('.value').textContent === '50%'`));
 
-      await js(`sourceRows()[0].querySelector('.switch').click()`);
+      await js(`rowsOf('system')[0].querySelector('.switch').click()`);
       await waitFor('system audio to switch off', async () => !(await settingsNow()).captureSystem);
       await sleep(600);
       check('recording from an input device alone works', (await stateIs('live')) && (await js(`document.querySelector('#status-detail').textContent`)) === name);
 
-      await js(`sourceRows()[${index}].querySelector('.switch').click()`);
+      await js(`rowsOf('input')[${inputIndex}].querySelector('.switch').click()`);
       await waitFor('the input to switch off', async () => (await settingsNow()).inputs.length === 0);
       await sleep(400);
       check('with nothing selected the app says so and disables clipping', (await stateIs('error')) && (await js(`document.querySelector('#btn-clip').disabled`)), await js(`document.querySelector('#status-label').textContent`));
 
-      await js(`sourceRows()[0].querySelector('.switch').click()`);
+      await js(`rowsOf('system')[0].querySelector('.switch').click()`);
       await waitFor('system audio to come back', () => stateIs('live'));
+    }
+
+    // Per-app capture: play a tone through ffplay and record only that process.
+    const tone = path.join(root, 'app-tone.wav');
+    spawnSync(encoder.ffmpegPath(), ['-y', '-loglevel', 'error', '-f', 'lavfi', '-i', 'sine=frequency=880:duration=10', '-ar', '48000', '-ac', '2', tone]);
+    const player = spawn(FFPLAY, ['-nodisp', '-autoexit', '-loglevel', 'quiet', '-volume', '20', tone], { stdio: 'ignore' });
+    let playerFailed = false;
+    player.on('error', () => {
+      playerFailed = true;
+    });
+    await sleep(1500);
+    if (playerFailed || player.exitCode !== null) {
+      console.log('SKIP  recording a specific app  (ffplay could not be started)');
+    } else {
+      // Re-open so the app list refreshes with ffplay in it.
+      await js(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); 0`);
+      await sleep(200);
+      await js(`document.querySelector('#sources-btn').click()`);
+      await waitFor('the sources menu again', () => js(`!document.querySelector('#sources-popover').hidden`));
+      await waitFor(
+        'ffplay in the apps list',
+        () =>
+          js(`(() => {
+            const rows = rowsOf('app');
+            return rows.some((r) => {
+              const title = r.querySelector('.row-title');
+              return title && /ffplay/i.test(title.textContent);
+            });
+          })()`),
+        10000
+      );
+
+      await js(`(() => {
+        const row = rowsOf('app').find((r) => /ffplay/i.test(r.querySelector('.row-title').textContent));
+        row.querySelector('.switch').click();
+      })()`);
+      await waitFor('the app to be saved', async () => (await settingsNow()).apps.some((a) => /ffplay\.exe/i.test(a.exe)));
+
+      // Record the app alone, so a clip of it can't be system audio by accident.
+      if ((await settingsNow()).captureSystem) {
+        await js(`rowsOf('system')[0].querySelector('.switch').click()`);
+        await waitFor('system audio off for the app test', async () => !(await settingsNow()).captureSystem);
+      }
+      await waitFor(
+        'the app to be capturing',
+        () =>
+          js(`(() => {
+            const row = rowsOf('app').find((r) => /ffplay/i.test(r.querySelector('.row-title').textContent));
+            if (!row) return false;
+            const note = (row.querySelector('.row-sub') || {}).textContent || '';
+            return /recording/i.test(note);
+          })()`),
+        10000
+      );
+      await shot('5b-app-source');
+      await sleep(CLIP_SECONDS * 1000 + 500);
+
+      const beforeAppClip = await rowCount();
+      await js(`window.echo.updateSettings({ format: 'wav', clipSeconds: ${CLIP_SECONDS} })`);
+      await js(`document.querySelector('#btn-clip').click()`);
+      await waitFor('an app-only clip', async () => (await rowCount()) === beforeAppClip + 1);
+      const appClip = everything().sort((a, b) => b.createdAt - a.createdAt)[0];
+      const appInfo = inspect(appClip.file);
+      check(
+        'a specific app can be recorded on its own',
+        Math.abs(appInfo.duration - CLIP_SECONDS) < 0.3 && appInfo.peakDb > -40,
+        `${appInfo.duration.toFixed(2)}s, peak ${appInfo.peakDb} dB`
+      );
+
+      await js(`(() => {
+        const row = rowsOf('app').find((r) => /ffplay/i.test(r.querySelector('.row-title').textContent));
+        if (row) row.querySelector('.switch').click();
+      })()`);
+      await waitFor('the app to switch off', async () => (await settingsNow()).apps.length === 0);
+      await js(`rowsOf('system')[0].querySelector('.switch').click()`);
+      await waitFor('system audio restored', () => stateIs('live'));
+      try {
+        player.kill();
+      } catch {
+        /* already gone */
+      }
     }
 
     await js(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); 0`);

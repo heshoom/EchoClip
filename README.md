@@ -9,7 +9,7 @@ EchoClip keeps the last few minutes of what your PC is playing in memory. Press 
 ## Features
 
 - **Clip the past.** A global shortcut (`Ctrl+Shift+F8` by default) saves the last 1 second to 15 minutes of audio, from any app or game, even while EchoClip is hidden in the tray.
-- **Choose what to record.** System audio, any input device Windows knows about (microphones, line-in, virtual cables), or a mix of several, each with its own level.
+- **Choose what to record.** System audio, a specific app or game, any input device (microphones, line-in, virtual cables), or a mix of several, each with its own level.
 - **Six formats.** Save and export as MP3, WAV, FLAC, OGG, Opus or M4A, at 96 to 320 kbps for the compressed ones.
 - **Playback.** A built-in player with a waveform you can click to seek.
 - **Trim.** Cut a clip down with two handles over its waveform, then save the result as a new clip or replace the original.
@@ -20,7 +20,7 @@ EchoClip keeps the last few minutes of what your PC is playing in memory. Press 
 
 Get the installer from the [latest release](https://github.com/heshoom/EchoClip/releases/latest) and run it. It is for 64-bit Windows and was developed and tested on Windows 11.
 
-The installer is not code-signed, so Windows SmartScreen will warn about it the first time. Choose **More info**, then **Run anyway**.
+Until [SignPath Foundation](https://signpath.org) approves free code signing for this project, the installer is unsigned, so Windows SmartScreen will warn about it the first time. Choose **More info**, then **Run anyway**. See the [code signing policy](CODE_SIGNING.md).
 
 ## Run from source
 
@@ -46,7 +46,7 @@ npm start
 npm run dist
 ```
 
-This writes `dist\EchoClip Setup 1.0.0.exe` (about 150 MB) and an unpacked copy in `dist\win-unpacked`.
+This writes `dist\EchoClip Setup <version>.exe` (about 150 MB) and an unpacked copy in `dist\win-unpacked`.
 
 ## Using EchoClip
 
@@ -62,7 +62,9 @@ The button next to the status ("System audio") opens the sources menu.
 
 ![The sources menu](docs/screenshots/sources.png)
 
-Switch on system audio, any number of input devices, or both. Each source has its own level from 0 to 150%.
+Switch on system audio, specific apps and games, any number of input devices, or a mix. Each source has its own level from 0 to 150%.
+
+Apps and games appear in the list once they have audio open. EchoClip records just that program (and anything it starts, like a game launched from Steam). System audio already includes every app, so turn it off if you only want the ones you pick.
 
 ### Trimming
 
@@ -117,7 +119,7 @@ Settings has two speech models, "Fast" (about 76 MB) and "More accurate" (about 
 ## Limitations
 
 - **Windows only.**
-- **No per-app capture.** System audio means everything the PC plays. To record a single app, route it through a virtual audio cable and pick that cable as an input device.
+- **Apps have to be playing.** An app only shows up in the sources menu while it has an audio session open. Background processes that aren't making sound won't appear.
 - **EchoClip hears itself.** With system audio on, playing a clip inside EchoClip is recorded like any other sound.
 - **Trimming a compressed clip re-encodes it**, which costs a little quality. WAV and FLAC clips are unaffected.
 - **Captions belong to the audio they were made from.** Replacing a clip with a trimmed version clears its captions, and a trimmed copy starts without any.
@@ -125,7 +127,7 @@ Settings has two speech models, "Fast" (about 76 MB) and "More accurate" (about 
 
 ## How it works
 
-- **Capture.** System audio comes from Windows loopback capture through Electron's `getDisplayMedia`; input devices come from `getUserMedia`. Everything is mixed in a Web Audio graph that feeds an `AudioWorklet` holding a ring buffer of 16-bit stereo samples.
+- **Capture.** System audio comes from Windows loopback capture through Electron's `getDisplayMedia`; input devices come from `getUserMedia`; individual apps use Windows process loopback through a small helper (`native/EchoClipAudio.cs`). Everything is mixed in a Web Audio graph that feeds an `AudioWorklet` holding a ring buffer of 16-bit stereo samples.
 - **Saving.** A clip is a snapshot of the end of that buffer, streamed to a bundled FFmpeg ([ffmpeg-static](https://github.com/eugeneware/ffmpeg-static)) that encodes it. Export and trim use the same FFmpeg.
 - **Captions.** [Transformers.js](https://github.com/huggingface/transformers.js) runs the `onnx-community/whisper-base` or `whisper-small` model on the CPU in a separate Electron utility process, so transcription never interrupts recording. The process shuts down after two idle minutes to free memory.
 
@@ -138,6 +140,7 @@ src/
     preload.js          the API exposed to the window
     settings.js         settings file
     library.js          clip list
+    apps.js             per-app capture helper process
     encoder.js          FFmpeg: encode, convert, trim, analyze
     captions.js         caption models, languages and export formats
     transcriber.js      queue for caption jobs
@@ -146,14 +149,18 @@ src/
     index.html, styles.css
     recorder-worklet.js ring buffer
     js/                 app, capture, sources, trim, captions, waveform, icons, util
+native/
+  EchoClipAudio.cs      records one app's audio (built into native/bin/)
 scripts/
+  build-helper.js       builds the audio helper with the Windows C# compiler
   make-icons.js         regenerates the icons in assets/
   smoke-test.js         end-to-end test
 ```
 
 | Command | What it does |
 | --- | --- |
-| `npm start` | Run the app |
+| `npm start` | Build the audio helper if needed, then run the app |
+| `npm run helper` | Rebuild the audio helper |
 | `npm run smoke` | Run the end-to-end test |
 | `npm run dist` | Build the Windows installer |
 | `npm run icons` | Regenerate the app and tray icons |
@@ -168,6 +175,10 @@ Before running it, know that it:
 - briefly switches on the first input device that doesn't look like a Bluetooth headset,
 - sends `Ctrl+Alt+Shift+F11` to the system,
 - downloads the "Fast" speech model into the temp folder if an installed EchoClip hasn't already downloaded it.
+
+## Code signing policy
+
+See [CODE_SIGNING.md](CODE_SIGNING.md). Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
 
 ## License
 

@@ -27,6 +27,8 @@ export class CaptureEngine extends EventTarget {
     this.system = { stream: null, source: null, error: null };
     /** Input devices that are wanted: id -> { stream, source, gain, error } */
     this.inputs = new Map();
+    /** Per-app capture status from the main process: exe -> { state, message } */
+    this.apps = new Map();
     this.filledSeconds = 0;
     this.capacitySeconds = 0;
     this.pending = new Map();
@@ -71,6 +73,30 @@ export class CaptureEngine extends EventTarget {
       // back in: reopen system audio and retry any input that isn't running.
       if (this.config && this.config.listening) this.refreshSoon();
     });
+
+    // Per-app audio arrives from the main process (a small helper records it)
+    // and is mixed into the ring buffer through the worklet.
+    window.echo.onAppPcm(({ exe, pcm }) => this.injectAppPcm(exe, pcm));
+    window.echo.onAppStatus((status) => {
+      this.apps.set(status.exe, { state: status.state, message: status.message || null });
+      this.emitStatus();
+    });
+  }
+
+  /** Applies the app's level and hands the samples to the worklet. */
+  injectAppPcm(exe, pcm) {
+    if (!this.node || !this.config || !this.config.listening) return;
+    const app = this.config.apps.find((a) => a.exe === exe);
+    if (!app) return;
+    const samples = new Int16Array(pcm);
+    const gain = app.gain;
+    if (gain !== 1) {
+      for (let i = 0; i < samples.length; i++) {
+        const v = Math.round(samples[i] * gain);
+        samples[i] = v > 32767 ? 32767 : v < -32768 ? -32768 : v;
+      }
+    }
+    this.node.port.postMessage({ type: 'inject', pcm: samples.buffer }, [samples.buffer]);
   }
 
   onWorkletMessage(msg) {
@@ -102,11 +128,14 @@ export class CaptureEngine extends EventTarget {
 
   /**
    * Makes the running capture match `config`:
-   * { listening, captureSystem, systemGain, inputs: [{ id, gain }] }.
+   * { listening, captureSystem, systemGain, inputs: [{ id, gain }], apps: [{ exe, gain }] }.
    * Safe to call as often as needed.
    */
   apply(config) {
-    this.config = { ...config };
+    this.config = {
+      ...config,
+      apps: Array.isArray(config.apps) ? config.apps.map((a) => ({ ...a })) : [],
+    };
     return this.enqueue(() => this.reconcile());
   }
 
@@ -121,6 +150,8 @@ export class CaptureEngine extends EventTarget {
     if (!c.listening) {
       this.stopSystem();
       for (const id of [...this.inputs.keys()]) this.stopInput(id);
+      await window.echo.applyApps({ listening: false, apps: [], sampleRate: this.sampleRate });
+      this.apps.clear();
       if (this.ctx.state === 'running') await this.ctx.suspend();
       // Pausing drops what was buffered, so a later clip never reaches back past the pause.
       this.node.port.postMessage({ type: 'clear' });
@@ -143,6 +174,17 @@ export class CaptureEngine extends EventTarget {
       if (!entry || !entry.stream) entry = await this.startInput(id);
       if (entry.gain) entry.gain.gain.value = input.gain;
     }
+
+    // Drop status for apps that are no longer selected.
+    const selected = new Set(c.apps.map((a) => a.exe));
+    for (const exe of [...this.apps.keys()]) {
+      if (!selected.has(exe)) this.apps.delete(exe);
+    }
+    await window.echo.applyApps({
+      listening: true,
+      apps: c.apps,
+      sampleRate: this.sampleRate,
+    });
     this.emitStatus();
   }
 

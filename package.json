@@ -1,16 +1,20 @@
 {
   "name": "echoclip",
   "productName": "EchoClip",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Instant replay for audio: save the last few seconds of what you hear.",
   "author": "EchoClip",
   "license": "MIT",
   "private": true,
   "main": "src/main/main.js",
   "scripts": {
+    "prestart": "node scripts/build-helper.js",
     "start": "electron .",
     "icons": "node scripts/make-icons.js",
+    "helper": "node scripts/build-helper.js --force",
+    "presmoke": "node scripts/build-helper.js",
     "smoke": "electron scripts/smoke-test.js",
+    "predist": "node scripts/build-helper.js",
     "dist": "electron-builder --win"
   },
   "devDependencies": {
@@ -37,6 +41,12 @@
       "node_modules/onnxruntime-node/**",
       "node_modules/sharp/**",
       "node_modules/@img/**"
+    ],
+    "extraResources": [
+      {
+        "from": "native/bin/EchoClipAudio.exe",
+        "to": "EchoClipAudio.exe"
+      }
     ],
     "win": {
       "target": [

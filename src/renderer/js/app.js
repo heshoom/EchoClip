@@ -85,6 +85,7 @@ function captureConfig(s) {
     captureSystem: s.captureSystem,
     systemGain: s.systemGain,
     inputs: s.inputs.map(({ id, gain }) => ({ id, gain })),
+    apps: s.apps.map(({ exe, gain }) => ({ exe, gain })),
   };
 }
 
@@ -124,17 +125,23 @@ async function updateSettings(patch) {
 
 // ------------------------------------------------------------------ status
 
-/** "System audio + Blue Yeti", or "System audio + 2 inputs" when there are several. */
-function summarizeSources(hasSystem, inputNames) {
-  const parts = hasSystem ? ['System audio'] : [];
-  if (inputNames.length === 1) parts.push(inputNames[0]);
-  else if (inputNames.length > 1) parts.push(`${inputNames.length} inputs`);
+/**
+ * "System audio + Spotify", "2 apps + Microphone", etc. Apps and inputs are
+ * named when there is only one of that kind, otherwise counted.
+ */
+function summarizeSources(s) {
+  const parts = [];
+  if (s.captureSystem) parts.push('System audio');
+  if (s.apps.length === 1) parts.push(s.apps[0].name);
+  else if (s.apps.length > 1) parts.push(`${s.apps.length} apps`);
+  if (s.inputs.length === 1) parts.push(cleanLabel(s.inputs[0].label));
+  else if (s.inputs.length > 1) parts.push(`${s.inputs.length} inputs`);
   return parts.join(' + ');
 }
 
 function renderStatus() {
   const s = state.settings;
-  const nothingChosen = !s.captureSystem && s.inputs.length === 0;
+  const nothingChosen = !s.captureSystem && s.inputs.length === 0 && s.apps.length === 0;
   let mode = 'live';
   let label = 'Listening';
   let problem = null;
@@ -153,7 +160,7 @@ function renderStatus() {
   } else if (nothingChosen) {
     mode = 'error';
     label = 'Nothing to record';
-    problem = 'Choose system audio or an input device from the sources menu above.';
+    problem = 'Choose system audio, an app or an input device from the sources menu above.';
     canRetry = false;
   } else {
     let liveCount = 0;
@@ -167,6 +174,16 @@ function renderStatus() {
       if (running && running.stream) liveCount++;
       else if (running && running.error) problems.push(`${cleanLabel(input.label)}: ${running.error}`);
     }
+    for (const app of s.apps) {
+      const status = engine.apps.get(app.exe);
+      if (status && status.state === 'capturing') liveCount++;
+      else if (status && status.state === 'error') problems.push(`${app.name}: ${status.message || "Couldn't record this app."}`);
+      else if (!status || status.state === 'waiting') {
+        // An app that isn't playing yet still counts as a live source: the
+        // buffer is filling with silence from it, and sound will appear when it starts.
+        liveCount++;
+      }
+    }
     if (problems.length) problem = problems.join(' ');
     if (liveCount === 0) {
       mode = problems.length ? 'error' : 'starting';
@@ -174,7 +191,7 @@ function renderStatus() {
     }
   }
 
-  const chosen = summarizeSources(s.captureSystem, s.inputs.map((input) => cleanLabel(input.label)));
+  const chosen = summarizeSources(s);
   $('#status').dataset.state = mode;
   $('#status-label').textContent = label;
   $('#status-detail').textContent = chosen || 'Choose sources';

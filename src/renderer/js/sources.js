@@ -7,8 +7,9 @@ export function cleanLabel(label) {
 }
 
 /**
- * The "what to record" popover: system audio plus every input device Windows
- * knows about, each with its own on/off switch and level.
+ * The "what to record" popover: system audio, specific apps and games, and
+ * every input device Windows knows about, each with its own on/off switch
+ * and level.
  *
  * ctx: { state, engine, updateSettings }
  */
@@ -16,6 +17,7 @@ export function initSources(ctx) {
   const button = $('#sources-btn');
   const popover = $('#sources-popover');
   let devices = [];
+  let apps = [];
   let open = false;
   let lastSignature = '';
 
@@ -23,6 +25,10 @@ export function initSources(ctx) {
   const saveInputGain = debounce((id, value) => {
     const inputs = ctx.state.settings.inputs.map((i) => (i.id === id ? { ...i, gain: value } : i));
     ctx.updateSettings({ inputs });
+  }, 150);
+  const saveAppGain = debounce((exe, value) => {
+    const next = ctx.state.settings.apps.map((a) => (a.exe === exe ? { ...a, gain: value } : a));
+    ctx.updateSettings({ apps: next });
   }, 150);
 
   function toggleInput(device, on) {
@@ -33,8 +39,16 @@ export function initSources(ctx) {
     ctx.updateSettings({ inputs });
   }
 
-  function sourceRow({ icon, title, note, warning, on, level, onToggle, onLevel }) {
-    const row = el('div', { class: `source${on ? ' is-on' : ''}` });
+  function toggleApp(app, on) {
+    const current = ctx.state.settings.apps;
+    const appsSetting = on
+      ? [...current, { exe: app.exe, name: app.name, gain: 1 }]
+      : current.filter((a) => a.exe !== app.exe);
+    ctx.updateSettings({ apps: appsSetting });
+  }
+
+  function sourceRow({ kind, icon, title, note, warning, on, level, onToggle, onLevel }) {
+    const row = el('div', { class: `source${on ? ' is-on' : ''}`, 'data-kind': kind });
     row.append(
       el(
         'div',
@@ -83,28 +97,66 @@ export function initSources(ctx) {
     const engine = ctx.engine;
 
     const systemError = s.captureSystem && s.listening ? engine.system.error : null;
-    const sources = [
-      {
-        icon: icons.volume,
-        title: 'System audio',
-        note: systemError || 'Everything you hear on this PC',
-        warning: Boolean(systemError),
-        on: s.captureSystem,
-        level: s.systemGain,
-        onToggle: () => ctx.updateSettings({ captureSystem: !s.captureSystem }),
-        onLevel: saveSystemGain,
-      },
-    ];
+    const system = {
+      kind: 'system',
+      icon: icons.volume,
+      title: 'System audio',
+      note: systemError || 'Everything you hear on this PC',
+      warning: Boolean(systemError),
+      on: s.captureSystem,
+      level: s.systemGain,
+      onToggle: () => ctx.updateSettings({ captureSystem: !s.captureSystem }),
+      onLevel: saveSystemGain,
+    };
+
+    // Apps that are open with audio, plus any the user left switched on.
+    const enabledApps = new Map(s.apps.map((a) => [a.exe.toLowerCase(), a]));
+    const listedApps = apps.map((a) => ({ ...a, available: true }));
+    for (const setting of s.apps) {
+      if (!apps.some((a) => a.exe.toLowerCase() === setting.exe.toLowerCase())) {
+        listedApps.push({ exe: setting.exe, name: setting.name, playing: false, available: false });
+      }
+    }
+    // Playing apps first, then the rest by name.
+    listedApps.sort((a, b) => Number(b.playing) - Number(a.playing) || a.name.localeCompare(b.name));
+
+    const appRows = listedApps.map((app) => {
+      const setting = enabledApps.get(app.exe.toLowerCase());
+      const status = engine.apps.get(app.exe) || engine.apps.get(setting ? setting.exe : '');
+      let note = app.playing ? 'Playing now' : '';
+      let warning = false;
+      if (!app.available) {
+        note = 'Not running';
+        warning = true;
+      } else if (setting && s.listening && status) {
+        if (status.state === 'waiting') note = 'Waiting for this app to play…';
+        else if (status.state === 'error') {
+          note = status.message || "Couldn't record this app.";
+          warning = true;
+        } else if (status.state === 'capturing') note = app.playing ? 'Recording' : 'Recording (silent)';
+      }
+      return {
+        kind: 'app',
+        icon: icons.app,
+        title: app.name,
+        note,
+        warning,
+        on: Boolean(setting),
+        level: setting ? setting.gain : 1,
+        onToggle: () => toggleApp(app, !setting),
+        onLevel: (value) => saveAppGain(setting ? setting.exe : app.exe, value),
+      };
+    });
 
     // Connected devices first, then any that are switched on but currently unplugged.
-    const enabled = new Map(s.inputs.map((input) => [input.id, input]));
-    const listed = devices.map((d) => ({ ...d, connected: true }));
+    const enabledInputs = new Map(s.inputs.map((input) => [input.id, input]));
+    const listedInputs = devices.map((d) => ({ ...d, connected: true }));
     for (const input of s.inputs) {
-      if (!devices.some((d) => d.id === input.id)) listed.push({ ...input, isDefault: false, connected: false });
+      if (!devices.some((d) => d.id === input.id)) listedInputs.push({ ...input, isDefault: false, connected: false });
     }
 
-    for (const device of listed) {
-      const setting = enabled.get(device.id);
+    const inputRows = listedInputs.map((device) => {
+      const setting = enabledInputs.get(device.id);
       const running = engine.inputs.get(device.id);
       let note = device.isDefault ? 'Windows default input' : '';
       let warning = false;
@@ -115,7 +167,8 @@ export function initSources(ctx) {
         note = running.error;
         warning = true;
       }
-      sources.push({
+      return {
+        kind: 'input',
         icon: icons.mic,
         title: cleanLabel(device.label),
         note,
@@ -124,29 +177,59 @@ export function initSources(ctx) {
         level: setting ? setting.gain : 1,
         onToggle: () => toggleInput(device, !setting),
         onLevel: (value) => saveInputGain(device.id, value),
-      });
-    }
+      };
+    });
 
     // Level changes alone don't rebuild the list: that would replace the
     // slider the user is in the middle of dragging.
-    const signature = JSON.stringify(sources.map((x) => [x.title, x.note, x.warning, x.on]));
+    const signature = JSON.stringify({
+      system: [system.title, system.note, system.warning, system.on],
+      apps: appRows.map((x) => [x.title, x.note, x.warning, x.on]),
+      inputs: inputRows.map((x) => [x.title, x.note, x.warning, x.on]),
+      both: s.captureSystem && s.apps.length > 0,
+    });
     if (signature === lastSignature) return;
     lastSignature = signature;
 
-    const [system, ...inputs] = sources;
-    popover.replaceChildren(
+    const children = [
       el('div', { class: 'popover-title', text: 'Record from' }),
       sourceRow(system),
-      el('div', { class: 'popover-title', text: 'Input devices' }),
-      ...(inputs.length > 0
-        ? inputs.map(sourceRow)
-        : [el('p', { class: 'popover-empty', text: 'No microphones or other input devices were found.' })])
-    );
+      el('div', { class: 'popover-title', text: 'Apps & games' }),
+    ];
+    if (appRows.length > 0) children.push(...appRows.map(sourceRow));
+    else children.push(el('p', { class: 'popover-empty', text: 'Play something in an app or game to see it here.' }));
+
+    if (s.captureSystem && s.apps.length > 0) {
+      children.push(
+        el('p', {
+          class: 'popover-note',
+          text: 'System audio already includes these apps. Turn it off to record only what you pick.',
+        })
+      );
+    }
+
+    children.push(el('div', { class: 'popover-title', text: 'Input devices' }));
+    if (inputRows.length > 0) children.push(...inputRows.map(sourceRow));
+    else children.push(el('p', { class: 'popover-empty', text: 'No microphones or other input devices were found.' }));
+
+    popover.replaceChildren(...children);
   }
 
   async function refreshDevices() {
     if (!ctx.state.engineReady) return;
     devices = await ctx.engine.listInputs();
+    render();
+  }
+
+  async function refreshApps() {
+    try {
+      apps = await window.echo.listApps();
+      // EchoClip (and Electron while developing) show up because the player uses the sound device.
+      apps = apps.filter((a) => !/^(EchoClip|electron)\.exe$/i.test(a.exe));
+    } catch (err) {
+      console.warn('Could not list apps', err);
+      apps = [];
+    }
     render();
   }
 
@@ -158,6 +241,7 @@ export function initSources(ctx) {
     if (open) {
       render();
       refreshDevices();
+      refreshApps();
     }
   }
 
@@ -169,6 +253,7 @@ export function initSources(ctx) {
   return {
     render,
     refreshDevices,
+    refreshApps,
     close: () => setOpen(false),
     isOpen: () => open,
   };

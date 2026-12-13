@@ -19,6 +19,7 @@ const BOOLEAN_KEYS = [
 ];
 
 const MAX_INPUTS = 16;
+const MAX_APPS = 8;
 
 const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
 
@@ -37,6 +38,9 @@ function defaults() {
     // recording: [{ id, label, gain }]. The label is kept so a device can
     // still be shown by name while it is unplugged.
     inputs: [],
+    // Specific apps and games to record: [{ exe, name, gain }]. Windows can
+    // capture just that program's audio, even while other things are playing.
+    apps: [],
     listening: true,
     closeToTray: true,
     launchAtLogin: false,
@@ -65,6 +69,26 @@ function sanitizeInputs(value) {
   return inputs;
 }
 
+function sanitizeApps(value) {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set();
+  const apps = [];
+  for (const item of value) {
+    if (!item || typeof item.exe !== 'string') continue;
+    // Only the file name is kept: "C:\\Games\\game.exe" and "game.exe" are the same app.
+    const exe = path.basename(item.exe).slice(0, 200);
+    if (!exe || !/\.exe$/i.test(exe) || seen.has(exe.toLowerCase())) continue;
+    seen.add(exe.toLowerCase());
+    apps.push({
+      exe,
+      name: typeof item.name === 'string' && item.name.trim() ? item.name.slice(0, 200) : path.parse(exe).name,
+      gain: Number.isFinite(item.gain) ? clamp(item.gain, 0, 1.5) : 1,
+    });
+    if (apps.length === MAX_APPS) break;
+  }
+  return apps;
+}
+
 /** Returns a complete, valid settings object, ignoring anything malformed in `input`. */
 function sanitize(input) {
   const out = defaults();
@@ -86,6 +110,7 @@ function sanitize(input) {
   if (Number.isFinite(s.systemGain)) out.systemGain = clamp(s.systemGain, 0, 1.5);
   if (Number.isFinite(s.volume)) out.volume = clamp(s.volume, 0, 1);
   out.inputs = sanitizeInputs(s.inputs);
+  out.apps = sanitizeApps(s.apps);
 
   if (CAPTION_MODELS[s.captionModel]) out.captionModel = s.captionModel;
   if (CAPTION_LANGUAGES.some((l) => l.id === s.captionLanguage)) out.captionLanguage = s.captionLanguage;

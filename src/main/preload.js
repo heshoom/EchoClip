@@ -31,6 +31,12 @@ contextBridge.exposeInMainWorld('echo', {
   onCaptionProgress: (callback) =>
     ipcRenderer.on('captions:progress', (_event, payload) => callback(payload)),
 
+  listApps: () => ipcRenderer.invoke('apps:list'),
+  applyApps: (config) => ipcRenderer.invoke('apps:apply', config),
+  appStatuses: () => ipcRenderer.invoke('apps:statuses'),
+  onAppPcm: (callback) => ipcRenderer.on('apps:pcm', (_event, payload) => callback(payload)),
+  onAppStatus: (callback) => ipcRenderer.on('apps:status', (_event, payload) => callback(payload)),
+
   onClipTrigger: (callback) => ipcRenderer.on('clip:trigger', () => callback()),
   onSettingsChanged: (callback) =>
     ipcRenderer.on('settings:changed', (_event, payload) => callback(payload)),

@@ -416,10 +416,20 @@ body:has(.side-panel.is-open) .content {
   text-transform: uppercase;
 }
 
-.popover-empty {
+.popover-empty,
+.popover-note {
   padding: 10px 2px 2px;
   color: var(--muted);
   font-size: 12.5px;
+}
+
+.popover-note {
+  margin: 8px 2px 0;
+  padding: 8px 10px;
+  border: 1px solid rgba(255, 178, 63, 0.22);
+  border-radius: 9px;
+  background: rgba(255, 178, 63, 0.08);
+  color: #f1cf9c;
 }
 
 .source {
