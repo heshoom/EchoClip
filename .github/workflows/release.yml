@@ -45,10 +45,12 @@ jobs:
         run: npm ci
 
       - name: Build the audio helper and the installer
-        run: npm run dist
+        run: npm run dist -- --publish never
         env:
           # Never try to sign on this machine; SignPath does that later.
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+          # softprops/action-gh-release publishes the installer; electron-builder must not.
+          GH_TOKEN: ''
 
       - name: Read the version
         id: version
